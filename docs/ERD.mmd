@@ -153,6 +153,8 @@ erDiagram
     sales_transactions {
         uuid id PK
         varchar_64 receipt_number UK "NOT NULL"
+        varchar_256 idempotency_key UK "NULLABLE; cashier-scoped key"
+        varchar_64 request_hash "NULLABLE; SHA-256 checkout payload"
         uuid cashier_id FK "ON DELETE RESTRICT"
         pricing_tier pricing_tier "REGULAR | PARTNER"
         varchar_255 customer_name "NULLABLE"

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { jwtSecret } from '../../common/auth-config';
 import { JwtModule } from '@nestjs/jwt';
 import {
   ActiveSipaGuard,
@@ -12,9 +13,7 @@ import { AuthService } from './auth.service';
   imports: [
     JwtModule.register({
       global: true,
-      secret:
-        process.env.JWT_ACCESS_SECRET ||
-        'raddina_jwt_access_secret_key_2026_pbkk_its',
+      secret: jwtSecret('access'),
       signOptions: {
         expiresIn: 900,
       },

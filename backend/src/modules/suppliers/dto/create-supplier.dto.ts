@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
@@ -8,6 +9,7 @@ import {
 } from 'class-validator';
 
 export class CreateSupplierDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi kode pemasok PBF gagal. Kolom code wajib berupa teks (string) maksimal 32 karakter. Silakan masukkan kode PBF seperti PBF-KIMIA-01.',
@@ -22,6 +24,7 @@ export class CreateSupplierDto {
   })
   code!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nama pemasok PBF gagal. Kolom name wajib berupa teks (string) maksimal 255 karakter. Silakan masukkan nama resmi perusahaan PBF.',
@@ -49,6 +52,7 @@ export class CreateSupplierDto {
   })
   email!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nomor telepon PBF gagal. Kolom phone wajib berupa teks (string) maksimal 50 karakter. Silakan masukkan nomor telepon aktif PBF.',
@@ -63,6 +67,7 @@ export class CreateSupplierDto {
   })
   phone!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nomor izin PBF gagal. Kolom izinPbfNo wajib berupa teks (string) maksimal 100 karakter. Silakan masukkan nomor sertifikat distribusi/izin resmi PBF.',
@@ -77,6 +82,7 @@ export class CreateSupplierDto {
   })
   izinPbfNo!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi alamat kantor/gudang PBF gagal. Kolom address wajib berupa teks (string). Silakan masukkan alamat lengkap gudang distribusi PBF.',

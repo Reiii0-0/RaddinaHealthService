@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  CheckCircle2,
+  Eye,
   FileText,
   Plus,
   RefreshCw,
@@ -8,86 +10,223 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { invoicesApi, medicinesApi, suppliersApi } from '@/lib/api-client';
-import { formatDateId, formatNumberId, formatRupiah } from '@/lib/formatters';
-import { FileDropzone } from '@/components/shared/FileDropzone';
-import { useAuthStore } from '@/stores/auth.store';
 import type {
   CreateInvoiceItemInputDto,
-  CreatePbfInvoiceRequestDto,
   MedicineSummaryDto,
   SupplierDto,
 } from '@shared/api-contracts';
+import {
+  ApiError,
+  invoicesApi,
+  medicinesApi,
+  suppliersApi,
+  type PbfInvoiceSummaryDto,
+} from '@/lib/api-client';
+import { formatDateId, formatNumberId, formatRupiah } from '@/lib/formatters';
+import { useAuthStore } from '@/stores/auth.store';
+import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
+import { Pagination } from '@/components/shared/Pagination';
+import { SupplierManager } from '@/components/shared/SupplierManager';
+import { FileDropzone } from '@/components/shared/FileDropzone';
+
+interface ValidationErrorItem {
+  fieldId: string;
+  message: string;
+}
+
+interface SavedInvoiceState {
+  id: string;
+  invoiceNumber: string;
+  itemCount: number;
+  scanUploaded: boolean;
+}
+
+function getJakartaDateIso(offsetDays = 0): string {
+  const date = new Date(Date.now() + offsetDays * 86400000);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function createEmptyItem(): CreateInvoiceItemInputDto {
+  return {
+    medicineId: '',
+    batchNumber: '',
+    expiryDate: '',
+    uomUnitName: '',
+    qtyInUom: 1,
+    purchasePricePerUom: 0,
+  };
+}
 
 export const PbfInvoicesPage: React.FC = () => {
-  const [invoices, setInvoices] = useState<any[]>([]);
+  const requestId = useRef(0);
+  const medicineRequestId = useRef(0);
+  const scanFetchId = useRef(0);
+  const activeBlobUrlRef = useRef<string | null>(null);
+  const errorSummaryRef = useRef<HTMLDivElement>(null);
+
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [meta, setMeta] = useState({ page: 1, limit: 25, totalItems: 0, totalPages: 1 });
+  const [loadError, setLoadError] = useState('');
+  const [medicineSearch, setMedicineSearch] = useState('');
+  const [supplierManagerOpen, setSupplierManagerOpen] = useState(false);
+  const [invoices, setInvoices] = useState<PbfInvoiceSummaryDto[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
   const [medicines, setMedicines] = useState<MedicineSummaryDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Lembar Penerimaan Faktur (Worksheet)
+  // Lembar Penerimaan Faktur (Worksheet 3 tahap)
   const [isWorksheetOpen, setIsWorksheetOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [supplierId, setSupplierId] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
-  const [dueDate, setDueDate] = useState(
-    new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-  );
+  const [invoiceDate, setInvoiceDate] = useState(() => getJakartaDateIso(0));
+  const [dueDate, setDueDate] = useState(() => getJakartaDateIso(30));
   const [notes, setNotes] = useState('');
-  const [items, setItems] = useState<CreateInvoiceItemInputDto[]>([
-    {
-      medicineId: '',
-      batchNumber: '',
-      expiryDate: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
-      uomUnitName: '',
-      qtyInUom: 10,
-      purchasePricePerUom: 50000,
-    },
-  ]);
+  const [items, setItems] = useState<CreateInvoiceItemInputDto[]>([createEmptyItem()]);
+  const [validationErrors, setValidationErrors] = useState<ValidationErrorItem[]>([]);
+  const [serverSubmitError, setServerSubmitError] = useState('');
+  const [savedInvoice, setSavedInvoice] = useState<SavedInvoiceState | null>(null);
+  const [isUploadingAfterSave, setIsUploadingAfterSave] = useState(false);
 
-  // Unggah Pindai Faktur Modal
-  const [uploadInvoiceId, setUploadInvoiceId] = useState<string | null>(null);
+  // Modal Unggah Pindai untuk faktur yang sudah ada di daftar
+  const [uploadInvoice, setUploadInvoice] = useState<PbfInvoiceSummaryDto | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+
+  // Modal Lihat Pindai (PR 2)
+  const [scanViewerInvoice, setScanViewerInvoice] = useState<PbfInvoiceSummaryDto | null>(null);
+  const [scanLoading, setScanLoading] = useState(false);
+  const [scanBlobUrl, setScanBlobUrl] = useState<string | null>(null);
+  const [scanContentType, setScanContentType] = useState('');
+  const [scanError, setScanError] = useState<{ statusCode: number; message: string } | null>(null);
 
   const { user } = useAuthStore();
   const isManager = user?.role === 'OWNER' || user?.role === 'PHARMACIST';
 
+  const revokeActiveBlob = () => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+    setScanBlobUrl(null);
+    setScanContentType('');
+  };
+
   useEffect(() => {
-    loadInitialData();
+    return () => {
+      scanFetchId.current++;
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+        activeBlobUrlRef.current = null;
+      }
+    };
   }, []);
 
+  useEffect(() => {
+    loadInitialData();
+  }, [page, limit]);
+
   const loadInitialData = async () => {
+    const current = ++requestId.current;
+    setLoadError('');
     setIsLoading(true);
     try {
       const [invData, supData, medData] = await Promise.all([
-        invoicesApi.list(),
-        suppliersApi.list(),
+        invoicesApi.list({ page, limit }),
+        suppliersApi.list({ limit: 100 }),
         medicinesApi.list({ limit: 100 }),
       ]);
+      if (current !== requestId.current) return;
       setInvoices(invData.items);
+      setMeta(invData.meta);
       setSuppliers(supData);
       setMedicines(medData.items);
       if (supData.length > 0 && !supplierId) {
         setSupplierId(supData[0].id);
       }
-      if (medData.items.length > 0 && !items[0].medicineId) {
-        setItems([
-          {
-            medicineId: medData.items[0].id,
-            batchNumber: 'B-2401',
-            expiryDate: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
-            uomUnitName: medData.items[0].uomConversions[0]?.unitName || medData.items[0].baseUnit,
-            qtyInUom: 10,
-            purchasePricePerUom: 100000,
-          },
-        ]);
+    } catch (error) {
+      if (current === requestId.current) {
+        setLoadError(
+          error instanceof Error
+            ? error.message
+            : 'Faktur gagal dimuat. Periksa koneksi lalu coba lagi.',
+        );
       }
-    } catch {
-      toast.error('Gagal memuat data faktur atau pemasok.');
     } finally {
-      setIsLoading(false);
+      if (current === requestId.current) setIsLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (!isWorksheetOpen || savedInvoice) return;
+    const current = ++medicineRequestId.current;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await medicinesApi.list({ search: medicineSearch, limit: 25 });
+        if (current !== medicineRequestId.current) return;
+        setMedicines((previous) => [
+          ...previous.filter(
+            (medicine) =>
+              items.some((item) => item.medicineId === medicine.id) &&
+              !result.items.some((found) => found.id === medicine.id),
+          ),
+          ...result.items,
+        ]);
+      } catch (error) {
+        if (current === medicineRequestId.current) {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : 'Pencarian obat gagal. Periksa koneksi lalu coba lagi.',
+          );
+        }
+      }
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      medicineRequestId.current++;
+    };
+  }, [medicineSearch, isWorksheetOpen, savedInvoice]);
+
+  useEffect(() => {
+    if (validationErrors.length > 0 || serverSubmitError) {
+      errorSummaryRef.current?.focus();
+    }
+  }, [validationErrors, serverSubmitError]);
+
+  const resetWorksheetForm = () => {
+    setInvoiceNumber('');
+    setInvoiceDate(getJakartaDateIso(0));
+    setDueDate(getJakartaDateIso(30));
+    setNotes('');
+    setItems([createEmptyItem()]);
+    setValidationErrors([]);
+    setServerSubmitError('');
+    setSavedInvoice(null);
+    setMedicineSearch('');
+  };
+
+  const handleOpenWorksheet = () => {
+    if (!savedInvoice) {
+      setInvoiceDate((prev) => prev || getJakartaDateIso(0));
+      setDueDate((prev) => prev || getJakartaDateIso(30));
+    }
+    setValidationErrors([]);
+    setServerSubmitError('');
+    setIsWorksheetOpen(true);
+  };
+
+  const handleCloseWorksheet = () => {
+    if (isSubmitting || isUploadingAfterSave) return;
+    if (savedInvoice) {
+      resetWorksheetForm();
+    }
+    setIsWorksheetOpen(false);
   };
 
   const handleAddItemRow = () => {
@@ -97,7 +236,7 @@ export const PbfInvoicesPage: React.FC = () => {
       {
         medicineId: defaultMed?.id || '',
         batchNumber: '',
-        expiryDate: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+        expiryDate: '',
         uomUnitName: defaultMed?.uomConversions[0]?.unitName || defaultMed?.baseUnit || '',
         qtyInUom: 1,
         purchasePricePerUom: 0,
@@ -110,7 +249,11 @@ export const PbfInvoicesPage: React.FC = () => {
     setItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const handleItemChange = (idx: number, field: keyof CreateInvoiceItemInputDto, val: any) => {
+  const handleItemChange = <K extends keyof CreateInvoiceItemInputDto>(
+    idx: number,
+    field: K,
+    val: CreateInvoiceItemInputDto[K],
+  ) => {
     setItems((prev) =>
       prev.map((item, i) => {
         if (i !== idx) return item;
@@ -119,6 +262,8 @@ export const PbfInvoicesPage: React.FC = () => {
           const med = medicines.find((m) => m.id === val);
           if (med && med.uomConversions.length > 0) {
             updated.uomUnitName = med.uomConversions[0].unitName;
+          } else if (med) {
+            updated.uomUnitName = med.baseUnit;
           }
         }
         return updated;
@@ -126,58 +271,210 @@ export const PbfInvoicesPage: React.FC = () => {
     );
   };
 
-  const handleSubmitInvoice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!invoiceNumber.trim() || !supplierId) {
-      toast.error('Nomor faktur dan pemasok PBF wajib diisi.');
-      return;
+  const focusFieldById = (fieldId: string) => {
+    const el = document.getElementById(fieldId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.focus();
+    }
+  };
+
+  const collectValidationErrors = (): ValidationErrorItem[] => {
+    const errors: ValidationErrorItem[] = [];
+    if (!supplierId) {
+      errors.push({ fieldId: 'inv-sup', message: 'Pilih pemasok PBF terlebih dahulu.' });
+    }
+    if (!invoiceNumber.trim()) {
+      errors.push({ fieldId: 'inv-num', message: 'Nomor faktur resmi wajib diisi.' });
+    }
+    if (!invoiceDate) {
+      errors.push({ fieldId: 'inv-date', message: 'Tanggal terima faktur wajib diisi.' });
+    }
+    if (!dueDate) {
+      errors.push({ fieldId: 'inv-due', message: 'Tanggal jatuh tempo faktur wajib diisi.' });
+    } else if (invoiceDate && dueDate < invoiceDate) {
+      errors.push({
+        fieldId: 'inv-due',
+        message: 'Tanggal jatuh tempo tidak boleh lebih awal dari tanggal terima.',
+      });
     }
 
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (!it.medicineId || !it.batchNumber.trim() || !it.uomUnitName || it.qtyInUom <= 0) {
-        toast.error(`Baris item ke-${i + 1} belum lengkap. Pilih obat, nomor batch, dan satuan.`);
-        return;
+    items.forEach((it, idx) => {
+      const rowNum = idx + 1;
+      if (!it.medicineId) {
+        errors.push({
+          fieldId: `inv-item-med-${idx}`,
+          message: `Baris ${rowNum}: Pilih obat dari katalog.`,
+        });
       }
+      if (!it.uomUnitName.trim()) {
+        errors.push({
+          fieldId: `inv-item-uom-${idx}`,
+          message: `Baris ${rowNum}: Pilih satuan kemasan obat.`,
+        });
+      }
+      if (!Number.isFinite(it.qtyInUom) || it.qtyInUom <= 0) {
+        errors.push({
+          fieldId: `inv-item-qty-${idx}`,
+          message: `Baris ${rowNum}: Jumlah kemasan harus lebih dari 0.`,
+        });
+      }
+      if (!Number.isFinite(it.purchasePricePerUom) || it.purchasePricePerUom < 0) {
+        errors.push({
+          fieldId: `inv-item-price-${idx}`,
+          message: `Baris ${rowNum}: Harga beli per kemasan tidak boleh negatif.`,
+        });
+      }
+      if (!it.batchNumber.trim()) {
+        errors.push({
+          fieldId: `inv-item-batch-${idx}`,
+          message: `Baris ${rowNum}: Nomor batch wajib diisi.`,
+        });
+      }
+      if (!it.expiryDate) {
+        errors.push({
+          fieldId: `inv-item-ed-${idx}`,
+          message: `Baris ${rowNum}: Tanggal kedaluwarsa (ED) wajib diisi.`,
+        });
+      }
+    });
+
+    return errors;
+  };
+
+  const handleSubmitInvoice = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isSubmitting || savedInvoice) return;
+    setServerSubmitError('');
+
+    const errors = collectValidationErrors();
+    setValidationErrors(errors);
+    if (errors.length > 0) {
+      errorSummaryRef.current?.focus();
+      return;
     }
 
     setIsSubmitting(true);
     try {
-      await invoicesApi.create({
+      const created = await invoicesApi.create({
         invoiceNumber: invoiceNumber.trim(),
         supplierId,
         invoiceDate,
         dueDate,
-        notes: notes || undefined,
-        items,
+        notes: notes.trim() || undefined,
+        items: items.map((it) => ({
+          ...it,
+          batchNumber: it.batchNumber.trim(),
+        })),
       });
 
-      toast.success(`Faktur diterima. Stok ${items.length} obat bertambah.`);
-      setIsWorksheetOpen(false);
-      setInvoiceNumber('');
-      setNotes('');
+      setSavedInvoice({
+        id: created.id,
+        invoiceNumber: created.invoiceNumber || invoiceNumber.trim(),
+        itemCount: items.length,
+        scanUploaded: Boolean(created.scanFilePath),
+      });
+      toast.success(`Faktur ${created.invoiceNumber || invoiceNumber.trim()} tersimpan. Stok ${items.length} obat bertambah.`);
       loadInitialData();
-    } catch (err: any) {
-      toast.error(err.message || 'Gagal menyimpan faktur. Periksa keunikan nomor faktur.');
+    } catch (err: unknown) {
+      setServerSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Faktur gagal disimpan. Periksa koneksi atau keunikan nomor faktur, lalu coba lagi.',
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const handleUploadScanAfterSave = async (file: File) => {
+    if (!savedInvoice) return;
+    setIsUploadingAfterSave(true);
+    try {
+      await invoicesApi.uploadScan(savedInvoice.id, file);
+      setSavedInvoice((prev) => (prev ? { ...prev, scanUploaded: true } : prev));
+      toast.success(`Pindai faktur ${savedInvoice.invoiceNumber} berhasil diunggah.`);
+      loadInitialData();
+    } finally {
+      setIsUploadingAfterSave(false);
+    }
+  };
+
   const handleUploadScanFile = async (file: File) => {
-    if (!uploadInvoiceId) return;
+    if (!uploadInvoice) return;
     setIsUploading(true);
     try {
-      await invoicesApi.uploadScan(uploadInvoiceId, file);
-      toast.success('Pindai faktur fisik berhasil diunggah.');
-      setUploadInvoiceId(null);
+      await invoicesApi.uploadScan(uploadInvoice.id, file);
+      toast.success(`Pindai faktur ${uploadInvoice.invoiceNumber} berhasil diunggah.`);
+      setUploadInvoice(null);
       loadInitialData();
-    } catch (err: any) {
-      toast.error(err.message || 'Ukuran berkas melebihi 5 MB atau format tidak didukung.');
     } finally {
       setIsUploading(false);
     }
   };
+
+  const loadScanPreview = async (inv: PbfInvoiceSummaryDto) => {
+    const currentFetch = ++scanFetchId.current;
+    revokeActiveBlob();
+    setScanError(null);
+    setScanLoading(true);
+    try {
+      const { blobUrl, contentType } = await invoicesApi.fetchScanBlob(inv.id);
+      if (currentFetch !== scanFetchId.current) {
+        URL.revokeObjectURL(blobUrl);
+        return;
+      }
+      activeBlobUrlRef.current = blobUrl;
+      setScanBlobUrl(blobUrl);
+      setScanContentType(contentType);
+    } catch (err: unknown) {
+      if (currentFetch !== scanFetchId.current) return;
+      if (err instanceof ApiError) {
+        if (err.statusCode === 403) {
+          setScanError({
+            statusCode: 403,
+            message:
+              'Akses pindai faktur dibatasi (HTTP 403). Hanya Apoteker dan Pemilik apotek yang berizin membuka berkas ini.',
+          });
+        } else if (err.statusCode === 404) {
+          setScanError({
+            statusCode: 404,
+            message:
+              'Berkas pindai faktur tidak ditemukan di server (HTTP 404). Unggah ulang berkas pindai untuk faktur ini.',
+          });
+        } else {
+          setScanError({ statusCode: err.statusCode, message: err.message });
+        }
+      } else {
+        setScanError({
+          statusCode: 0,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Berkas pindai gagal dimuat. Periksa koneksi lalu coba lagi.',
+        });
+      }
+    } finally {
+      if (currentFetch === scanFetchId.current) {
+        setScanLoading(false);
+      }
+    }
+  };
+
+  const handleOpenScanViewer = (inv: PbfInvoiceSummaryDto) => {
+    setScanViewerInvoice(inv);
+    void loadScanPreview(inv);
+  };
+
+  const handleCloseScanViewer = () => {
+    scanFetchId.current++;
+    revokeActiveBlob();
+    setScanError(null);
+    setScanLoading(false);
+    setScanViewerInvoice(null);
+  };
+
+  const invalidFieldIds = new Set(validationErrors.map((err) => err.fieldId));
 
   const totalCalculatedAmount = items.reduce(
     (sum, it) => sum + (it.qtyInUom || 0) * (it.purchasePricePerUom || 0),
@@ -186,42 +483,149 @@ export const PbfInvoicesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Kepala Halaman: Judul & Tombol Utama */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">
-            Faktur masuk
-          </h1>
-          <p className="mt-1 text-sm text-ink-muted">
-            Penerimaan faktur pedagang besar farmasi (PBF), mutasi batch, dan konversi HPP
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">Faktur masuk</h1>
+          <p className="mt-1 text-sm text-ink-soft">
+            Penerimaan faktur pedagang besar farmasi (PBF), pencatatan lot FEFO, dan arsip pindai faktur
           </p>
         </div>
 
-        {isManager && (
-          <button
-            type="button"
-            onClick={() => setIsWorksheetOpen(true)}
-            className="flex h-10 items-center gap-2 rounded-control bg-action px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-action-hover active:bg-action-press"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Terima faktur</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isManager && (
+            <button
+              type="button"
+              onClick={() => setSupplierManagerOpen(true)}
+              className="inline-flex min-h-10 items-center rounded-control border border-line-input bg-surface px-3.5 text-sm font-semibold text-ink hover:bg-hover"
+            >
+              Kelola pemasok PBF
+            </button>
+          )}
+          {isManager && (
+            <button
+              type="button"
+              onClick={handleOpenWorksheet}
+              className="inline-flex min-h-10 items-center gap-2 rounded-control bg-action px-4 text-sm font-semibold text-nav-ink transition-colors hover:bg-action-hover active:bg-action-press"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Terima faktur</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Tabel Daftar Faktur PBF Masuk */}
-      <div className="rounded-panel border border-line bg-surface overflow-hidden shadow-2xs">
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-control border border-danger bg-danger-soft p-4 text-sm text-danger-ink"
+        >
+          {loadError}{' '}
+          <button type="button" onClick={loadInitialData} className="ml-2 font-semibold underline">
+            Coba muat ulang
+          </button>
+        </div>
+      )}
+
+      {/* Tampilan Ponsel (< md) */}
+      <div className="overflow-hidden rounded-panel border border-line bg-surface md:hidden">
+        {isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
+            <RefreshCw className="h-4 w-4 animate-spin text-action" />
+            <span>Memuat riwayat faktur...</span>
+          </div>
+        ) : invoices.length === 0 ? (
+          <div className="px-4 py-12 text-center text-sm text-ink-muted">
+            Belum ada riwayat faktur masuk. Pilih Terima faktur untuk mencatat penerimaan obat.
+          </div>
+        ) : (
+          <div className="divide-y divide-line">
+            {invoices.map((inv) => (
+              <article key={inv.id} className="space-y-2.5 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="break-all font-mono text-sm font-semibold text-ink">
+                      {inv.invoiceNumber}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-ink-soft">
+                      {inv.supplierName || 'Pemasok terdaftar'}
+                    </p>
+                  </div>
+                  {inv.scanFilePath ? (
+                    <span className="shrink-0 rounded-full border border-line-input bg-selected px-2.5 py-0.5 text-xs font-semibold text-ink">
+                      Ada pindai
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-full border border-line-input bg-cream px-2.5 py-0.5 text-xs font-semibold text-warn-ink">
+                      Belum dipindai
+                    </span>
+                  )}
+                </div>
+
+                <dl className="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <dt className="text-ink-muted">Total tagihan</dt>
+                    <dd className="mt-0.5 text-sm font-semibold tabular-nums text-ink">
+                      {formatRupiah(inv.totalAmount)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-muted">Tanggal / Jatuh tempo</dt>
+                    <dd className="mt-0.5 tabular-nums text-ink-soft">
+                      {formatDateId(inv.invoiceDate)} / {formatDateId(inv.dueDate)}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {inv.scanFilePath && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenScanViewer(inv)}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-line-input bg-selected px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-action" />
+                      <span>Lihat pindai</span>
+                    </button>
+                  )}
+                  {isManager && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadInvoice(inv)}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-action" />
+                      <span>{inv.scanFilePath ? 'Ganti pindai' : 'Unggah pindai'}</span>
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        <Pagination
+          meta={meta}
+          onPage={setPage}
+          onLimit={(next) => {
+            setLimit(next);
+            setPage(1);
+          }}
+          busy={isLoading}
+        />
+      </div>
+
+      {/* Tampilan Desktop (md+) */}
+      <div className="hidden overflow-hidden rounded-panel border border-line bg-surface md:block">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-line bg-surface text-ink-muted">
-              <tr className="h-10 text-[11px] font-semibold">
-                <th className="px-4 py-2">Nomor faktur</th>
-                <th className="px-3 py-2">Pemasok PBF</th>
-                <th className="px-3 py-2">Tanggal faktur</th>
-                <th className="px-3 py-2">Jatuh tempo</th>
-                <th className="px-3 py-2 text-right">Total tagihan</th>
-                <th className="px-3 py-2 text-center">Status pindai</th>
-                <th className="px-4 py-2 text-right">Aksi</th>
+          <table className="w-full min-w-[960px] text-left text-sm">
+            <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
+              <tr className="h-10 text-xs font-semibold">
+                <th scope="col" className="px-4 py-2">Nomor faktur</th>
+                <th scope="col" className="px-3 py-2">Pemasok PBF</th>
+                <th scope="col" className="px-3 py-2">Tanggal faktur</th>
+                <th scope="col" className="px-3 py-2">Jatuh tempo</th>
+                <th scope="col" className="px-3 py-2 text-right">Total tagihan</th>
+                <th scope="col" className="px-3 py-2 text-center">Status pindai</th>
+                <th scope="col" className="px-4 py-2 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-ink">
@@ -237,55 +641,67 @@ export const PbfInvoicesPage: React.FC = () => {
               ) : invoices.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-16 text-center text-ink-muted">
-                    Belum ada riwayat faktur masuk. Klik "Terima faktur" untuk mencatat penerimaan obat.
+                    Belum ada riwayat faktur masuk. Pilih Terima faktur untuk mencatat penerimaan obat.
                   </td>
                 </tr>
               ) : (
                 invoices.map((inv) => (
-                  <tr key={inv.id} className="h-12 hover:bg-hover transition-colors">
+                  <tr key={inv.id} className="h-12 transition-colors hover:bg-hover">
                     <td className="px-4 py-2 font-mono font-semibold text-ink">
                       {inv.invoiceNumber}
                     </td>
 
-                    <td className="px-3 py-2 text-ink-soft font-medium">
-                      {inv.supplierName || 'Pemasok Terdaftar'}
+                    <td className="px-3 py-2 font-medium text-ink-soft">
+                      {inv.supplierName || 'Pemasok terdaftar'}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-ink-muted">
+                    <td className="px-3 py-2 tabular-nums text-ink-muted">
                       {formatDateId(inv.invoiceDate)}
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-ink-muted">
+                    <td className="px-3 py-2 tabular-nums text-ink-muted">
                       {formatDateId(inv.dueDate)}
                     </td>
 
-                    <td className="px-3 py-2 text-right font-mono font-semibold text-ink tabular-nums">
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums text-ink">
                       {formatRupiah(inv.totalAmount)}
                     </td>
 
                     <td className="px-3 py-2 text-center">
                       {inv.scanFilePath ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-mint px-2 py-0.5 text-[10px] font-semibold text-ink border border-line-input">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-line-input bg-selected px-2.5 py-0.5 text-xs font-semibold text-ink">
                           Ada berkas
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-cream px-2 py-0.5 text-[10px] font-semibold text-warn-ink border border-line-input">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-line-input bg-cream px-2.5 py-0.5 text-xs font-semibold text-warn-ink">
                           Belum dipindai
                         </span>
                       )}
                     </td>
 
                     <td className="px-4 py-2 text-right">
-                      {isManager && (
-                        <button
-                          type="button"
-                          onClick={() => setUploadInvoiceId(inv.id)}
-                          className="inline-flex items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover active:bg-selected"
-                        >
-                          <Upload className="h-3.5 w-3.5 text-action" />
-                          <span>Unggah pindai</span>
-                        </button>
-                      )}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {inv.scanFilePath && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenScanViewer(inv)}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-selected px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
+                          >
+                            <Eye className="h-3.5 w-3.5 text-action" />
+                            <span>Lihat pindai</span>
+                          </button>
+                        )}
+                        {isManager && (
+                          <button
+                            type="button"
+                            onClick={() => setUploadInvoice(inv)}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
+                          >
+                            <Upload className="h-3.5 w-3.5 text-action" />
+                            <span>{inv.scanFilePath ? 'Ganti pindai' : 'Unggah pindai'}</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -293,341 +709,675 @@ export const PbfInvoicesPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <Pagination
+          meta={meta}
+          onPage={setPage}
+          onLimit={(next) => {
+            setLimit(next);
+            setPage(1);
+          }}
+          busy={isLoading}
+        />
       </div>
 
-      {/* Lembar Kerja Penerimaan Faktur (Worksheet) Sesuai DESIGN.md Section 8.4 */}
+      {/* Lembar Kerja Penerimaan Faktur: Alur 3 Tahap + GOV.UK Error Summary + Unggah Pindai Terpisah */}
       {isWorksheetOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-2xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="worksheet-title"
+        <AccessibleDialog
+          open={isWorksheetOpen}
+          onClose={handleCloseWorksheet}
+          labelledBy="worksheet-title"
+          className="w-full max-w-5xl"
+          closeDisabled={isSubmitting || isUploadingAfterSave}
         >
-          <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-sheet border border-line bg-surface shadow-float">
-            {/* Kepala Lembar Kerja */}
+          <div className="flex max-h-[92vh] w-full flex-col overflow-hidden bg-surface text-ink">
             <div className="flex items-center justify-between border-b border-line px-6 py-4">
               <div>
                 <h2 id="worksheet-title" className="text-lg font-semibold text-ink">
                   Lembar penerimaan faktur PBF
                 </h2>
-                <p className="mt-0.5 text-xs text-ink-muted">
-                  Catat item obat masuk, nomor batch, dan tanggal kedaluwarsa untuk FEFO
+                <p className="mt-0.5 text-xs text-ink-soft">
+                  Catat detail faktur, baris item obat beserta lot FEFO, lalu simpan dan unggah pindai secara terpisah
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setIsWorksheetOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
+                disabled={isSubmitting || isUploadingAfterSave}
+                onClick={handleCloseWorksheet}
+                className="flex h-9 w-9 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
                 aria-label="Tutup lembar kerja"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Dua Kolom Lembar Kerja: Kiri (2/3 Item) & Kanan (1/3 Metadata) Sesuai DESIGN.md 8.4 */}
-            <form onSubmit={handleSubmitInvoice} className="flex flex-1 flex-col overflow-y-auto lg:flex-row">
-              {/* Kolom Kiri (2/3): Tabel Item Penerimaan dengan Edit Langsung */}
-              <div className="flex-1 space-y-4 border-b border-line p-6 lg:border-b-0 lg:border-r">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-soft">
-                    Daftar item obat faktur ({items.length})
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={handleAddItemRow}
-                    className="flex h-8 items-center gap-1.5 rounded-control bg-mint px-2.5 text-xs font-semibold text-ink hover:bg-mint/80"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Tambah baris obat</span>
-                  </button>
+            {savedInvoice ? (
+              /* Tahap Pasca-Simpan: Unggah Pindai Terpisah Tanpa Membuat Faktur Kedua */
+              <div className="flex-1 space-y-5 overflow-y-auto p-6">
+                <div
+                  role="status"
+                  className="flex items-start gap-3 rounded-control border border-line-input bg-selected p-4 text-sm text-ink"
+                >
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-action" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">
+                      Faktur {savedInvoice.invoiceNumber} berhasil disimpan
+                    </p>
+                    <p className="text-xs text-ink-soft">
+                      Stok untuk {formatNumberId(savedInvoice.itemCount)} baris obat sudah tercatat. Anda dapat mengunggah berkas pindai faktur sekarang atau mengulang unggah jika gagal tanpa membuat faktur ganda.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="space-y-3">
-                  {items.map((item, idx) => {
-                    const selectedMed = medicines.find((m) => m.id === item.medicineId);
-                    const selectedUom = selectedMed?.uomConversions.find(
-                      (u) => u.unitName === item.uomUnitName,
-                    );
-                    const multiplier = selectedUom?.multiplierToBase || 1;
-                    const totalBaseUnits = (item.qtyInUom || 0) * multiplier;
-                    const hppPerBase =
-                      totalBaseUnits > 0
-                        ? ((item.purchasePricePerUom || 0) / multiplier).toFixed(2)
-                        : '0,00';
+                <div className="space-y-3 rounded-panel border border-line bg-canvas p-5">
+                  <h3 className="text-sm font-semibold text-ink">
+                    Unggah pindai faktur fisik (opsional)
+                  </h3>
+                  <FileDropzone
+                    label={`Berkas pindai untuk faktur ${savedInvoice.invoiceNumber}`}
+                    helperText="Pilih berkas PDF atau gambar (JPEG, PNG, WEBP) maksimal 5 MB."
+                    acceptMimeTypes={['application/pdf', 'image/jpeg', 'image/png', 'image/webp']}
+                    maxSizeBytes={5 * 1024 * 1024}
+                    onUploadFile={handleUploadScanAfterSave}
+                    isUploading={isUploadingAfterSave}
+                    submitButtonLabel={
+                      savedInvoice.scanUploaded ? 'Unggah ulang pindai' : 'Unggah pindai faktur'
+                    }
+                  />
+                </div>
 
-                    return (
-                      <div
-                        key={idx}
-                        className="rounded-panel border border-line bg-canvas p-3.5 text-xs space-y-2.5"
+                <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line pt-4">
+                  <button
+                    type="button"
+                    disabled={isUploadingAfterSave}
+                    onClick={resetWorksheetForm}
+                    className="inline-flex min-h-10 items-center rounded-control border border-line-input bg-surface px-4 text-sm font-semibold text-ink hover:bg-hover"
+                  >
+                    Catat faktur baru
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUploadingAfterSave}
+                    onClick={handleCloseWorksheet}
+                    className="inline-flex min-h-10 items-center rounded-control bg-action px-5 text-sm font-semibold text-nav-ink hover:bg-action-hover"
+                  >
+                    Selesai &amp; tutup
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                noValidate
+                onSubmit={handleSubmitInvoice}
+                className="flex-1 space-y-6 overflow-y-auto p-6"
+              >
+                {/* Ringkasan Kesalahan Terfokus (Pola GOV.UK) */}
+                {(validationErrors.length > 0 || serverSubmitError) && (
+                  <div
+                    ref={errorSummaryRef}
+                    role="alert"
+                    tabIndex={-1}
+                    className="rounded-control border border-danger bg-danger-soft p-4 text-sm text-danger-ink focus:outline-none focus:ring-2 focus:ring-focus"
+                  >
+                    <p className="font-semibold">
+                      Faktur belum dapat disimpan. Perbaiki isian berikut; seluruh baris valid tetap dipertahankan.
+                    </p>
+                    {serverSubmitError && <p className="mt-1.5 text-xs">{serverSubmitError}</p>}
+                    {validationErrors.length > 0 && (
+                      <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+                        {validationErrors.map((err, idx) => (
+                          <li key={`${err.fieldId}-${idx}`}>
+                            <button
+                              type="button"
+                              onClick={() => focusFieldById(err.fieldId)}
+                              className="text-left font-semibold underline underline-offset-2 hover:opacity-80"
+                            >
+                              {err.message}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {/* Tahap 1: Pemasok & Detail Faktur */}
+                <section className="space-y-4">
+                  <h3 className="text-sm font-semibold text-ink">
+                    1. Pemasok &amp; detail faktur
+                  </h3>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="sm:col-span-2">
+                      <label htmlFor="inv-sup" className="block text-xs font-medium text-ink">
+                        Pemasok (PBF)
+                      </label>
+                      <select
+                        id="inv-sup"
+                        required
+                        aria-invalid={invalidFieldIds.has('inv-sup')}
+                        value={supplierId}
+                        onChange={(e) => setSupplierId(e.target.value)}
+                        className={`mt-1 h-10 w-full rounded-control border bg-surface px-3 text-xs text-ink focus:border-action focus:outline-none ${
+                          invalidFieldIds.has('inv-sup') ? 'border-danger' : 'border-line-input'
+                        }`}
                       >
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 items-center">
-                          {/* Pilihan Obat */}
-                          <div className="sm:col-span-5">
-                            <label className="block text-[11px] font-medium text-ink-soft mb-1">
-                              Obat #{idx + 1}
-                            </label>
-                            <select
-                              required
-                              value={item.medicineId}
-                              onChange={(e) =>
-                                handleItemChange(idx, 'medicineId', e.target.value)
-                              }
-                              className="h-9 w-full rounded-control border border-line-input bg-surface px-2.5 text-xs text-ink focus:border-action focus:outline-none"
-                            >
-                              <option value="">Pilih obat...</option>
-                              {medicines.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {m.name} ({m.sku})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                        <option value="">Pilih pemasok PBF...</option>
+                        {suppliers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                          {/* Pilihan Satuan UOM */}
-                          <div className="sm:col-span-3">
-                            <label className="block text-[11px] font-medium text-ink-soft mb-1">
-                              Satuan kemasan
-                            </label>
-                            <select
-                              required
-                              value={item.uomUnitName}
-                              onChange={(e) =>
-                                handleItemChange(idx, 'uomUnitName', e.target.value)
-                              }
-                              className="h-9 w-full rounded-control border border-line-input bg-surface px-2 text-xs text-ink focus:border-action focus:outline-none"
-                            >
-                              {selectedMed?.uomConversions.map((u) => (
-                                <option key={u.unitName} value={u.unitName}>
-                                  {u.unitName} (x{u.multiplierToBase})
-                                </option>
-                              )) || (
-                                <option value={item.uomUnitName || 'Unit'}>
-                                  {item.uomUnitName || 'Unit'}
-                                </option>
-                              )}
-                            </select>
-                          </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="inv-num" className="block text-xs font-medium text-ink">
+                        Nomor faktur resmi
+                      </label>
+                      <input
+                        id="inv-num"
+                        type="text"
+                        required
+                        aria-invalid={invalidFieldIds.has('inv-num')}
+                        value={invoiceNumber}
+                        onChange={(e) => setInvoiceNumber(e.target.value)}
+                        placeholder="Contoh: INV-KF-2026-001"
+                        className={`mt-1 h-10 w-full rounded-control border bg-surface px-3 font-mono text-xs text-ink focus:border-action focus:outline-none ${
+                          invalidFieldIds.has('inv-num') ? 'border-danger' : 'border-line-input'
+                        }`}
+                      />
+                    </div>
 
-                          {/* Kuantitas Kemasan */}
-                          <div className="sm:col-span-2">
-                            <label className="block text-[11px] font-medium text-ink-soft mb-1">
-                              Jumlah
-                            </label>
-                            <input
-                              type="number"
-                              min={1}
-                              required
-                              value={item.qtyInUom}
-                              onChange={(e) =>
-                                handleItemChange(idx, 'qtyInUom', Number(e.target.value))
-                              }
-                              className="h-9 w-full rounded-control border border-line-input bg-surface px-2 text-right font-mono text-xs text-ink focus:border-action focus:outline-none"
-                            />
-                          </div>
+                    <div>
+                      <label htmlFor="inv-date" className="block text-xs font-medium text-ink">
+                        Tanggal terima (WIB)
+                      </label>
+                      <input
+                        id="inv-date"
+                        type="date"
+                        required
+                        aria-invalid={invalidFieldIds.has('inv-date')}
+                        value={invoiceDate}
+                        onChange={(e) => setInvoiceDate(e.target.value)}
+                        className={`mt-1 h-10 w-full rounded-control border bg-surface px-2.5 tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
+                          invalidFieldIds.has('inv-date') ? 'border-danger' : 'border-line-input'
+                        }`}
+                      />
+                    </div>
 
-                          {/* Harga Beli Satuan */}
-                          <div className="sm:col-span-2">
-                            <label className="block text-[11px] font-medium text-ink-soft mb-1">
-                              Harga per kemasan
-                            </label>
-                            <input
-                              type="number"
-                              min={0}
-                              required
-                              value={item.purchasePricePerUom}
-                              onChange={(e) =>
-                                handleItemChange(
-                                  idx,
-                                  'purchasePricePerUom',
-                                  Number(e.target.value),
-                                )
-                              }
-                              className="h-9 w-full rounded-control border border-line-input bg-surface px-2 text-right font-mono text-xs text-ink focus:border-action focus:outline-none"
-                            />
-                          </div>
-                        </div>
+                    <div>
+                      <label htmlFor="inv-due" className="block text-xs font-medium text-ink">
+                        Jatuh tempo (WIB)
+                      </label>
+                      <input
+                        id="inv-due"
+                        type="date"
+                        required
+                        aria-invalid={invalidFieldIds.has('inv-due')}
+                        value={dueDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                        className={`mt-1 h-10 w-full rounded-control border bg-surface px-2.5 tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
+                          invalidFieldIds.has('inv-due') ? 'border-danger' : 'border-line-input'
+                        }`}
+                      />
+                    </div>
 
-                        {/* Baris Kedua: Nomor Batch & Tanggal ED */}
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 items-center pt-1 border-t border-line/60">
-                          <div className="sm:col-span-5">
-                            <input
-                              type="text"
-                              required
-                              value={item.batchNumber}
-                              onChange={(e) =>
-                                handleItemChange(idx, 'batchNumber', e.target.value)
-                              }
-                              placeholder="Nomor batch (misal: B-2401)"
-                              className="h-8 w-full rounded-control border border-line-input bg-surface px-2.5 font-mono text-xs text-ink focus:border-action focus:outline-none"
-                            />
-                          </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="inv-notes" className="block text-xs font-medium text-ink">
+                        Catatan faktur (opsional)
+                      </label>
+                      <input
+                        id="inv-notes"
+                        type="text"
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        placeholder="Keterangan pengiriman atau nomor DO"
+                        className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </section>
 
-                          <div className="sm:col-span-5">
-                            <input
-                              type="date"
-                              required
-                              value={item.expiryDate}
-                              onChange={(e) =>
-                                handleItemChange(idx, 'expiryDate', e.target.value)
-                              }
-                              className="h-8 w-full rounded-control border border-line-input bg-surface px-2 font-mono text-xs text-ink focus:border-action focus:outline-none"
-                            />
-                          </div>
+                <hr className="border-t border-line" />
 
-                          <div className="sm:col-span-2 flex justify-end">
+                {/* Tahap 2: Baris Item Obat */}
+                <section className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-ink">
+                      2. Baris item obat ({items.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={handleAddItemRow}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line-input bg-selected px-3 text-xs font-semibold text-ink hover:bg-hover"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-action" />
+                      <span>Tambah baris obat</span>
+                    </button>
+                  </div>
+
+                  <div>
+                    <label htmlFor="inv-med-search" className="block text-xs font-medium text-ink-soft">
+                      Cari obat di katalog untuk mempersempit pilihan
+                    </label>
+                    <input
+                      id="inv-med-search"
+                      value={medicineSearch}
+                      onChange={(event) => setMedicineSearch(event.target.value)}
+                      placeholder="Ketik nama obat, SKU, atau zat aktif..."
+                      className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-3">
+                    {items.map((item, idx) => {
+                      const selectedMed = medicines.find((m) => m.id === item.medicineId);
+                      const selectedUom = selectedMed?.uomConversions.find(
+                        (u) => u.unitName === item.uomUnitName,
+                      );
+                      const multiplier = selectedUom?.multiplierToBase || 1;
+                      const totalBaseUnits = (item.qtyInUom || 0) * multiplier;
+                      const hppPerBase =
+                        totalBaseUnits > 0 ? (item.purchasePricePerUom || 0) / multiplier : 0;
+
+                      return (
+                        <div
+                          key={idx}
+                          className="space-y-3 rounded-panel border border-line bg-canvas p-4 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-ink">Baris obat #{idx + 1}</span>
                             <button
                               type="button"
                               onClick={() => handleRemoveItemRow(idx)}
                               disabled={items.length <= 1}
-                              className="flex h-8 w-8 items-center justify-center rounded-control text-ink-muted hover:bg-danger-soft hover:text-danger-ink disabled:opacity-30"
-                              title="Hapus baris obat"
+                              className="inline-flex h-8 items-center gap-1 rounded-control px-2 text-xs font-medium text-ink-muted hover:bg-danger-soft hover:text-danger-ink disabled:opacity-30"
+                              aria-label={`Hapus baris obat ${idx + 1}`}
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Hapus</span>
                             </button>
                           </div>
+
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                            <div className="sm:col-span-5">
+                              <label
+                                htmlFor={`inv-item-med-${idx}`}
+                                className="mb-1 block text-xs font-medium text-ink-soft"
+                              >
+                                Obat
+                              </label>
+                              <select
+                                id={`inv-item-med-${idx}`}
+                                required
+                                aria-invalid={invalidFieldIds.has(`inv-item-med-${idx}`)}
+                                value={item.medicineId}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'medicineId', e.target.value)
+                                }
+                                className={`h-9 w-full rounded-control border bg-surface px-2.5 text-xs text-ink focus:border-action focus:outline-none ${
+                                  invalidFieldIds.has(`inv-item-med-${idx}`)
+                                    ? 'border-danger'
+                                    : 'border-line-input'
+                                }`}
+                              >
+                                <option value="">Pilih obat...</option>
+                                {medicines.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name} ({m.sku})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="sm:col-span-3">
+                              <label
+                                htmlFor={`inv-item-uom-${idx}`}
+                                className="mb-1 block text-xs font-medium text-ink-soft"
+                              >
+                                Satuan kemasan
+                              </label>
+                              <select
+                                id={`inv-item-uom-${idx}`}
+                                required
+                                aria-invalid={invalidFieldIds.has(`inv-item-uom-${idx}`)}
+                                value={item.uomUnitName}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'uomUnitName', e.target.value)
+                                }
+                                className={`h-9 w-full rounded-control border bg-surface px-2 text-xs text-ink focus:border-action focus:outline-none ${
+                                  invalidFieldIds.has(`inv-item-uom-${idx}`)
+                                    ? 'border-danger'
+                                    : 'border-line-input'
+                                }`}
+                              >
+                                {selectedMed?.uomConversions.length ? (
+                                  selectedMed.uomConversions.map((u) => (
+                                    <option key={u.unitName} value={u.unitName}>
+                                      {u.unitName} (x{u.multiplierToBase})
+                                    </option>
+                                  ))
+                                ) : (
+                                  <option value={item.uomUnitName || ''}>
+                                    {item.uomUnitName || 'Pilih obat dulu'}
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+
+                            <div className="sm:col-span-2">
+                              <label
+                                htmlFor={`inv-item-qty-${idx}`}
+                                className="mb-1 block text-xs font-medium text-ink-soft"
+                              >
+                                Jumlah
+                              </label>
+                              <input
+                                id={`inv-item-qty-${idx}`}
+                                type="number"
+                                min={1}
+                                required
+                                aria-invalid={invalidFieldIds.has(`inv-item-qty-${idx}`)}
+                                value={item.qtyInUom}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'qtyInUom', Number(e.target.value))
+                                }
+                                className={`h-9 w-full rounded-control border bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
+                                  invalidFieldIds.has(`inv-item-qty-${idx}`)
+                                    ? 'border-danger'
+                                    : 'border-line-input'
+                                }`}
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2">
+                              <label
+                                htmlFor={`inv-item-price-${idx}`}
+                                className="mb-1 block text-xs font-medium text-ink-soft"
+                              >
+                                Harga / kemasan
+                              </label>
+                              <input
+                                id={`inv-item-price-${idx}`}
+                                type="number"
+                                min={0}
+                                required
+                                aria-invalid={invalidFieldIds.has(`inv-item-price-${idx}`)}
+                                value={item.purchasePricePerUom}
+                                onChange={(e) =>
+                                  handleItemChange(
+                                    idx,
+                                    'purchasePricePerUom',
+                                    Number(e.target.value),
+                                  )
+                                }
+                                className={`h-9 w-full rounded-control border bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
+                                  invalidFieldIds.has(`inv-item-price-${idx}`)
+                                    ? 'border-danger'
+                                    : 'border-line-input'
+                                }`}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-3 border-t border-line pt-2.5 sm:grid-cols-12">
+                            <div className="sm:col-span-6">
+                              <label
+                                htmlFor={`inv-item-batch-${idx}`}
+                                className="mb-1 block text-xs font-medium text-ink-soft"
+                              >
+                                Nomor batch / lot
+                              </label>
+                              <input
+                                id={`inv-item-batch-${idx}`}
+                                type="text"
+                                required
+                                aria-invalid={invalidFieldIds.has(`inv-item-batch-${idx}`)}
+                                value={item.batchNumber}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'batchNumber', e.target.value)
+                                }
+                                placeholder="Misal: B-2401"
+                                className={`h-9 w-full rounded-control border bg-surface px-2.5 font-mono text-xs text-ink focus:border-action focus:outline-none ${
+                                  invalidFieldIds.has(`inv-item-batch-${idx}`)
+                                    ? 'border-danger'
+                                    : 'border-line-input'
+                                }`}
+                              />
+                            </div>
+
+                            <div className="sm:col-span-6">
+                              <label
+                                htmlFor={`inv-item-ed-${idx}`}
+                                className="mb-1 block text-xs font-medium text-ink-soft"
+                              >
+                                Tanggal kedaluwarsa (ED)
+                              </label>
+                              <input
+                                id={`inv-item-ed-${idx}`}
+                                type="date"
+                                required
+                                aria-invalid={invalidFieldIds.has(`inv-item-ed-${idx}`)}
+                                value={item.expiryDate}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'expiryDate', e.target.value)
+                                }
+                                className={`h-9 w-full rounded-control border bg-surface px-2.5 tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
+                                  invalidFieldIds.has(`inv-item-ed-${idx}`)
+                                    ? 'border-danger'
+                                    : 'border-line-input'
+                                }`}
+                              />
+                            </div>
+                          </div>
+
+                          <p className="tabular-nums text-xs text-ink-soft">
+                            Masuk{' '}
+                            <strong className="text-ink">
+                              {formatNumberId(totalBaseUnits)}
+                            </strong>{' '}
+                            {selectedMed?.baseUnit || 'satuan dasar'}, perkiraan HPP{' '}
+                            <strong className="text-action">
+                              {formatRupiah(hppPerBase)}
+                            </strong>{' '}
+                            per {selectedMed?.baseUnit || 'satuan dasar'}
+                          </p>
                         </div>
-
-                        {/* Umpan Balik Hitung Real-time Sesuai DESIGN.md Section 8.4 */}
-                        <div className="font-mono text-[11px] text-ink-soft">
-                          Masuk <strong className="text-ink">{formatNumberId(totalBaseUnits)}</strong> {selectedMed?.baseUnit || 'satuan dasar'}, HPP <strong className="text-action">{formatRupiah(Number(hppPerBase))}</strong> per {selectedMed?.baseUnit || 'satuan dasar'}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Kolom Kanan (1/3, Lekat): Nomor Faktur, Pemasok, Tanggal & Total */}
-              <div className="w-full lg:w-80 p-6 space-y-4 bg-sunken">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-soft">
-                  Data faktur PBF
-                </h3>
-
-                <div>
-                  <label htmlFor="inv-num" className="block text-xs font-medium text-ink">
-                    Nomor faktur resmi
-                  </label>
-                  <input
-                    id="inv-num"
-                    type="text"
-                    required
-                    value={invoiceNumber}
-                    onChange={(e) => setInvoiceNumber(e.target.value)}
-                    placeholder="Contoh: INV-KF-2026-001"
-                    className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 font-mono text-xs text-ink focus:border-action focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="inv-sup" className="block text-xs font-medium text-ink">
-                    Pemasok (PBF)
-                  </label>
-                  <select
-                    id="inv-sup"
-                    required
-                    value={supplierId}
-                    onChange={(e) => setSupplierId(e.target.value)}
-                    className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:outline-none"
-                  >
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label htmlFor="inv-date" className="block text-xs font-medium text-ink">
-                      Tanggal terima
-                    </label>
-                    <input
-                      id="inv-date"
-                      type="date"
-                      required
-                      value={invoiceDate}
-                      onChange={(e) => setInvoiceDate(e.target.value)}
-                      className="mt-1 h-9 w-full rounded-control border border-line-input bg-surface px-2 font-mono text-xs text-ink focus:border-action focus:outline-none"
-                    />
+                      );
+                    })}
                   </div>
-
-                  <div>
-                    <label htmlFor="inv-due" className="block text-xs font-medium text-ink">
-                      Jatuh tempo
-                    </label>
-                    <input
-                      id="inv-due"
-                      type="date"
-                      required
-                      value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                      className="mt-1 h-9 w-full rounded-control border border-line-input bg-surface px-2 font-mono text-xs text-ink focus:border-action focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="inv-notes" className="block text-xs font-medium text-ink">
-                    Catatan faktur (opsional)
-                  </label>
-                  <input
-                    id="inv-notes"
-                    type="text"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Keterangan pengiriman"
-                    className="mt-1 h-9 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:outline-none"
-                  />
-                </div>
+                </section>
 
                 <hr className="border-t border-line" />
 
-                <div>
-                  <div className="text-xs text-ink-muted">Total tagihan faktur</div>
-                  <div className="tabular-nums font-mono text-2xl font-bold text-ink">
-                    {formatRupiah(totalCalculatedAmount)}
+                {/* Tahap 3: Total & Simpan Faktur */}
+                <section className="flex flex-wrap items-center justify-between gap-4 rounded-panel bg-sunken p-5">
+                  <div>
+                    <h3 className="text-sm font-semibold text-ink">
+                      3. Total &amp; simpan faktur
+                    </h3>
+                    <p className="mt-0.5 text-xs text-ink-soft">
+                      {formatNumberId(items.length)} baris item obat · Unggah pindai dapat dilakukan setelah faktur tersimpan
+                    </p>
+                    <p className="mt-2 tabular-nums text-2xl font-bold text-ink">
+                      {formatRupiah(totalCalculatedAmount)}
+                    </p>
                   </div>
-                </div>
 
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="mt-4 flex h-12 w-full items-center justify-center rounded-control bg-action px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-action-hover active:bg-action-press disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Memproses faktur...' : 'Simpan faktur'}
-                </button>
-              </div>
-            </form>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={handleCloseWorksheet}
+                      className="inline-flex min-h-11 items-center rounded-control border border-line-input bg-surface px-4 text-sm font-semibold text-ink hover:bg-hover"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="inline-flex min-h-11 items-center justify-center rounded-control bg-action px-6 text-sm font-semibold text-nav-ink transition-colors hover:bg-action-hover active:bg-action-press disabled:opacity-50"
+                    >
+                      {isSubmitting ? 'Menyimpan faktur...' : 'Simpan faktur'}
+                    </button>
+                  </div>
+                </section>
+              </form>
+            )}
           </div>
-        </div>
+        </AccessibleDialog>
       )}
 
-      {/* Modal Unggah Pindai Berkas Faktur */}
-      {uploadInvoiceId && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-2xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="upload-scan-title"
+      {/* Modal Lihat Pindai Faktur (PR 2: Fetch Berizin + Blob URL Cleanup + Recovery 403/404) */}
+      {scanViewerInvoice && (
+        <AccessibleDialog
+          open={Boolean(scanViewerInvoice)}
+          onClose={handleCloseScanViewer}
+          labelledBy="scan-viewer-title"
+          className="w-full max-w-4xl"
         >
-          <div className="w-full max-w-md rounded-sheet border border-line bg-surface p-6 shadow-float">
-            <div className="flex items-center justify-between border-b border-line pb-3">
-              <h3 id="upload-scan-title" className="text-sm font-semibold text-ink">
-                Unggah pindai faktur fisik
-              </h3>
+          <div className="flex max-h-[90vh] w-full flex-col overflow-hidden bg-surface text-ink">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+              <div className="min-w-0">
+                <h2 id="scan-viewer-title" className="truncate text-base font-semibold text-ink">
+                  Pindai faktur {scanViewerInvoice.invoiceNumber}
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-soft">
+                  {scanViewerInvoice.supplierName || 'Pemasok PBF'} ·{' '}
+                  {formatDateId(scanViewerInvoice.invoiceDate)}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setUploadInvoiceId(null)}
-                className="flex h-7 w-7 items-center justify-center rounded-control text-ink-muted hover:text-ink"
+                onClick={handleCloseScanViewer}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
+                aria-label="Tutup pratinjau pindai faktur"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <p className="mt-2 text-xs text-ink-muted">
-              Pilih berkas PDF atau gambar (JPEG, PNG, WEBP) faktur fisik maksimal 5 MB.
-            </p>
+            <div className="flex-1 overflow-y-auto p-5">
+              {scanLoading ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-sm text-ink-muted">
+                  <RefreshCw className="h-5 w-5 animate-spin text-action" />
+                  <span>Memuat berkas pindai berizin...</span>
+                </div>
+              ) : scanError ? (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-control border border-danger bg-danger-soft p-4 text-sm text-danger-ink"
+                >
+                  <p className="font-semibold">
+                    {scanError.statusCode === 403
+                      ? 'Akses pindai dibatasi'
+                      : scanError.statusCode === 404
+                        ? 'Berkas pindai tidak ditemukan'
+                        : 'Berkas pindai gagal dibuka'}
+                  </p>
+                  <p className="text-xs leading-relaxed">{scanError.message}</p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {scanError.statusCode === 404 && isManager && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = scanViewerInvoice;
+                          handleCloseScanViewer();
+                          setUploadInvoice(target);
+                        }}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-control bg-action px-3.5 text-xs font-semibold text-nav-ink hover:bg-action-hover"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Unggah ulang pindai</span>
+                      </button>
+                    )}
+                    {scanError.statusCode !== 403 && (
+                      <button
+                        type="button"
+                        onClick={() => void loadScanPreview(scanViewerInvoice)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3.5 text-xs font-semibold text-ink hover:bg-hover"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Coba muat ulang</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : scanBlobUrl ? (
+                <div className="space-y-3">
+                  {scanContentType.includes('pdf') ? (
+                    <iframe
+                      src={scanBlobUrl}
+                      title={`Dokumen PDF faktur ${scanViewerInvoice.invoiceNumber}`}
+                      className="h-[68vh] w-full rounded-control border border-line bg-canvas"
+                    />
+                  ) : (
+                    <div className="flex justify-center rounded-control border border-line bg-canvas p-3">
+                      <img
+                        src={scanBlobUrl}
+                        alt={`Pindai faktur ${scanViewerInvoice.invoiceNumber}`}
+                        className="max-h-[68vh] rounded object-contain"
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
+                    <span className="inline-flex items-center gap-1.5">
+                      <FileText className="h-3.5 w-3.5 text-action" />
+                      <span>Tipe berkas: {scanContentType}</span>
+                    </span>
+                    <a
+                      href={scanBlobUrl}
+                      download={`faktur-${scanViewerInvoice.invoiceNumber}`}
+                      className="font-semibold text-action underline underline-offset-2 hover:text-action-hover"
+                    >
+                      Unduh salinan berkas
+                    </a>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+              <button
+                type="button"
+                onClick={handleCloseScanViewer}
+                className="inline-flex min-h-10 items-center rounded-control border border-line-input bg-surface px-4 text-sm font-semibold text-ink hover:bg-hover"
+              >
+                Kembali ke daftar faktur
+              </button>
+            </div>
+          </div>
+        </AccessibleDialog>
+      )}
+
+      {/* Modal Unggah Pindai Berkas Faktur */}
+      {uploadInvoice && (
+        <AccessibleDialog
+          open={Boolean(uploadInvoice)}
+          onClose={() => setUploadInvoice(null)}
+          labelledBy="upload-scan-title"
+          className="w-full max-w-md"
+          closeDisabled={isUploading}
+        >
+          <div className="w-full bg-surface p-6 text-ink">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <div>
+                <h2 id="upload-scan-title" className="text-sm font-semibold text-ink">
+                  Unggah pindai faktur fisik
+                </h2>
+                <p className="mt-0.5 font-mono text-xs text-ink-muted">
+                  {uploadInvoice.invoiceNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isUploading}
+                aria-label="Tutup unggah faktur"
+                onClick={() => setUploadInvoice(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-muted hover:bg-hover hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
             <div className="mt-4">
               <FileDropzone
@@ -640,7 +1390,15 @@ export const PbfInvoicesPage: React.FC = () => {
               />
             </div>
           </div>
-        </div>
+        </AccessibleDialog>
+      )}
+
+      {supplierManagerOpen && (
+        <SupplierManager
+          suppliers={suppliers}
+          onClose={() => setSupplierManagerOpen(false)}
+          onSaved={loadInitialData}
+        />
       )}
     </div>
   );

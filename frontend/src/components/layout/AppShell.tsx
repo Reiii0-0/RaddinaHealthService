@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   BarChart3,
   ClipboardList,
   FileSpreadsheet,
   Keyboard,
   LogOut,
+  Menu,
+  X,
   Package,
   ShieldCheck,
   ShoppingCart,
@@ -68,7 +70,7 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     path: '/stock-cards',
     aliases: ['/stock-cards', '/inventory', '/batches'],
     icon: ClipboardList,
-    allowedRoles: ['OWNER', 'PHARMACIST', 'CASHIER'],
+    allowedRoles: ['OWNER', 'PHARMACIST'],
   },
   {
     key: 'pareto-defekta',
@@ -88,7 +90,63 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
   },
 ];
 
-export function navigateTo(targetPath: string): void {
+export type ResolvedAppRoute =
+  | { kind: 'auth'; view: 'login' | 'register'; pathname: string }
+  | {
+      kind: 'module';
+      module: AppModuleKey;
+      item: NavItemConfig;
+      initialTab?: 'pareto' | 'defekta';
+      pathname: string;
+    }
+  | { kind: 'not-found'; pathname: string };
+
+export function normalizePathname(pathname: string): string {
+  const trimmed = pathname.trim().replace(/\/+$/, '');
+  return trimmed || '/';
+}
+
+export function resolveAppRoute(pathname: string): ResolvedAppRoute {
+  const normalized = normalizePathname(pathname);
+  if (normalized === '/login') {
+    return { kind: 'auth', view: 'login', pathname: normalized };
+  }
+  if (normalized === '/register') {
+    return { kind: 'auth', view: 'register', pathname: normalized };
+  }
+
+  const matchedItem = APP_NAV_ITEMS.find(
+    (item) => item.path === normalized || item.aliases.includes(normalized),
+  );
+  if (matchedItem) {
+    const initialTab =
+      matchedItem.key === 'pareto-defekta'
+        ? normalized === '/procurement' || normalized === '/defekta'
+          ? 'defekta'
+          : 'pareto'
+        : undefined;
+    return {
+      kind: 'module',
+      module: matchedItem.key,
+      item: matchedItem,
+      initialTab,
+      pathname: normalized,
+    };
+  }
+
+  return { kind: 'not-found', pathname: normalized };
+}
+
+export function getDefaultNavItemForRole(
+  role: 'OWNER' | 'PHARMACIST' | 'CASHIER' | undefined,
+): NavItemConfig {
+  const resolvedRole = role ?? 'CASHIER';
+  return (
+    APP_NAV_ITEMS.find((item) => item.allowedRoles.includes(resolvedRole)) ?? APP_NAV_ITEMS[0]
+  );
+}
+
+export function navigateTo(targetPath: string, options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') {
     return;
   }
@@ -102,7 +160,11 @@ export function navigateTo(targetPath: string): void {
 
   const fullDestination = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
   if (`${window.location.pathname}${window.location.search}` !== fullDestination) {
-    window.history.pushState({}, '', fullDestination);
+    if (options?.replace) {
+      window.history.replaceState({}, '', fullDestination);
+    } else {
+      window.history.pushState({}, '', fullDestination);
+    }
     window.dispatchEvent(new PopStateEvent('popstate'));
   }
 }
@@ -133,7 +195,34 @@ export function AppShell({
     typeof window !== 'undefined' ? window.location.pathname : '/pos',
   );
   const [isKeyboardModalOpen, setIsKeyboardModalOpen] = useState<boolean>(false);
+  const navigationRef = useRef<HTMLElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [isMuted, setIsMuted] = useState<boolean>(() => posAudio.getIsMuted());
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const navigation = navigationRef.current;
+    const previous = document.activeElement;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const buttons = () => Array.from(navigation?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+    buttons()[0]?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
+      if (event.key === 'Escape') {event.preventDefault(); setMenuOpen(false);}
+      if (event.key === 'Tab') {
+        const controls = buttons();
+        if (event.shiftKey && document.activeElement === controls[0]) {event.preventDefault(); controls.at(-1)?.focus();}
+        else if (!event.shiftKey && document.activeElement === controls.at(-1)) {event.preventDefault(); controls[0]?.focus();}
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.body.style.overflow = overflow;
+      window.removeEventListener('keydown', handleKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     const handleGlobalShortcuts = (e: KeyboardEvent) => {
@@ -143,7 +232,7 @@ export function AppShell({
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT' ||
         target?.isContentEditable;
-      if (!isInput && e.key === '?') {
+      if (!isInput && !document.querySelector('dialog[open]') && e.key === '?') {
         e.preventDefault();
         setIsKeyboardModalOpen((prev) => !prev);
       }
@@ -184,6 +273,7 @@ export function AppShell({
     }
     navigateTo(item.path);
     setCurrentPathname(item.path);
+    setMenuOpen(false);
   };
 
   const handleLogout = async () => {
@@ -201,59 +291,83 @@ export function AppShell({
   const userRole = user?.role ?? 'CASHIER';
   const visibleNavItems = APP_NAV_ITEMS.filter((item) => item.allowedRoles.includes(userRole));
 
-  const isPosPage = resolvedPath.startsWith('/pos') || resolvedPath === '/';
-
-  // Inisial nama pengguna
-  const initials = user?.fullName
-    ? user.fullName
-        .split(' ')
-        .map((n) => n[0])
-        .slice(0, 2)
-        .join('')
-        .toUpperCase()
-    : 'RH';
+  const isPosPage =
+    activeModule === 'pos' ||
+    resolvedPath === '/' ||
+    resolvedPath === '/pos' ||
+    resolvedPath.startsWith('/pos/');
 
   return (
-    <div className="flex min-h-screen w-full bg-canvas text-ink">
-      {/* Sidebar Putih (248px), garis kanan border-line */}
+    <div className="rhs-workspace min-h-screen bg-canvas text-ink">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-control focus:bg-surface focus:px-4 focus:py-3 focus:text-sm focus:font-semibold focus:text-ink"
+      >
+        Langsung ke konten
+      </a>
+
+      <header className="fixed inset-x-0 top-0 z-30 flex h-[60px] items-center justify-between border-b border-white/15 bg-nav px-4 text-nav-ink md:hidden">
+        <span className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-nav-ink">
+          <span className="flex h-8 w-8 items-center justify-center rounded-control bg-nav-active text-nav-active-ink">
+            <ShieldCheck className="h-5 w-5" strokeWidth={1.75} />
+          </span>
+          <span>Raddina Health</span>
+        </span>
+        <button
+          type="button"
+          aria-label={menuOpen ? 'Tutup navigasi' : 'Buka navigasi'}
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(!menuOpen)}
+          className="pos-instant flex h-11 w-11 items-center justify-center rounded-control text-nav-ink hover:bg-white/10 focus-visible:outline-nav-ink"
+        >
+          {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+        </button>
+      </header>
+
+      {menuOpen && (
+        <button
+          type="button"
+          aria-label="Tutup navigasi"
+          onClick={() => setMenuOpen(false)}
+          className="fixed inset-0 top-[60px] z-30 bg-ink/45 md:hidden"
+        />
+      )}
+
       <aside
+        ref={navigationRef}
+        role={menuOpen ? 'dialog' : undefined}
+        aria-modal={menuOpen || undefined}
         aria-label="Navigasi apotek"
-        className="flex w-[248px] shrink-0 flex-col justify-between border-r border-line bg-surface text-ink"
+        className={`${menuOpen ? 'flex' : 'hidden'} fixed bottom-0 left-0 top-[60px] z-40 w-[248px] flex-col justify-between overflow-y-auto border-r border-white/15 bg-nav text-nav-ink md:top-0 md:flex md:w-[200px] lg:w-[248px]`}
       >
         <div className="p-4">
-          {/* Logo RHS: Kotak mint rounded 10px berisi glif Asklepios berwarna ink */}
-          <div className="flex items-center gap-3 border-b border-line pb-4">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control bg-mint text-ink border border-line-input">
+          <div className="hidden items-center gap-3 border-b border-white/15 pb-5 md:flex">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-nav-active text-nav-active-ink">
               <ShieldCheck className="h-5 w-5" strokeWidth={1.75} />
-            </div>
+            </span>
             <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight text-ink truncate">
-                Raddina Health
-              </div>
-              <div className="text-xs text-ink-muted truncate">
-                Apotek &amp; kasir FEFO
-              </div>
+              <div className="truncate text-sm font-semibold text-nav-ink">Raddina Health</div>
+              <div className="mt-0.5 text-xs text-nav-ink/75">Operasional apotek</div>
             </div>
           </div>
 
-          {/* Navigasi Menu Sesuai Hak Akses Peran */}
-          <nav className="mt-4 space-y-1" aria-label="Menu utama">
+          <nav className="mt-3 space-y-1.5" aria-label="Menu utama">
             {visibleNavItems.map((item) => {
-              const IconComponent = item.icon;
-              const isActive = isNavItemActive(item);
-
+              const Icon = item.icon;
+              const active = isNavItemActive(item);
               return (
                 <button
                   key={item.key}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => handleSelectNav(item)}
-                  className={`pos-instant flex h-11 w-full items-center gap-3 rounded-control px-3 text-left text-sm font-semibold transition-colors ${
-                    isActive
-                      ? 'bg-mint text-ink border border-line-input'
-                      : 'text-ink-soft hover:bg-hover hover:text-ink'
+                  className={`pos-instant flex min-h-11 w-full items-center gap-3 rounded-control px-3 text-left text-sm font-semibold focus-visible:outline-nav-ink ${
+                    active
+                      ? 'bg-nav-active text-nav-active-ink'
+                      : 'text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink'
                   }`}
                 >
-                  <IconComponent className="h-5 w-5 shrink-0" strokeWidth={1.75} />
+                  <Icon className="h-5 w-5 shrink-0" strokeWidth={1.75} />
                   <span className="truncate">{item.label}</span>
                 </button>
               );
@@ -261,129 +375,96 @@ export function AppShell({
           </nav>
         </div>
 
-        {/* Menu Pengguna di Dasar Sidebar */}
-        <div className="border-t border-line p-4 space-y-3">
-          {/* Info Akun & SIPA */}
-          {user ? (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sage text-ink font-semibold text-xs border border-line-input">
-                  {initials}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-ink truncate leading-tight">
-                    {user.fullName}
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <StatusBadge kind="role" role={user.role} compact />
-                  </div>
-                </div>
+        <div className="space-y-4 border-t border-white/15 p-4">
+          {user && (
+            <div>
+              <div className="mb-2 truncate text-sm font-semibold text-nav-ink" title={user.fullName}>
+                {user.fullName}
               </div>
-
-              {/* Status SIPA khusus Apoteker */}
-              {user.role === 'PHARMACIST' && (
-                <div className="pt-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusBadge
+                  kind="role"
+                  role={user.role}
+                  compact
+                  className={
+                    user.role === 'OWNER'
+                      ? '!border-nav-active !bg-nav-active !text-nav-active-ink'
+                      : '!border-transparent'
+                  }
+                />
+                {user.role === 'PHARMACIST' && (
                   <StatusBadge
                     kind="sipa"
                     isSipaActive={user.isSipaActive}
                     sipaExpiryDate={user.sipaExpiryDate}
                     role={user.role}
                     compact
+                    className="!border-transparent"
                   />
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          ) : (
-            <div className="text-xs text-ink-muted">Belum masuk</div>
           )}
 
-          {/* Baris Tombol Aksi: Suara, Pintasan, Keluar */}
-          <div className="flex items-center justify-between pt-1 border-t border-line">
-            <div className="flex items-center gap-1">
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex gap-1">
               <button
                 type="button"
                 onClick={handleToggleMute}
-                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
-                title={isMuted ? 'Aktifkan suara' : 'Bisukan suara'}
+                aria-label={isMuted ? 'Aktifkan suara' : 'Bisukan suara'}
+                className="flex h-11 w-11 items-center justify-center rounded-control text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink focus-visible:outline-nav-ink"
               >
-                {isMuted ? (
-                  <VolumeX className="h-4 w-4" strokeWidth={1.75} />
-                ) : (
-                  <Volume2 className="h-4 w-4" strokeWidth={1.75} />
-                )}
+                {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
-
               <button
                 type="button"
                 onClick={() => setIsKeyboardModalOpen(true)}
-                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
-                title="Panduan tombol (?)"
+                aria-label="Panduan pintasan"
+                className="flex h-11 w-11 items-center justify-center rounded-control text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink focus-visible:outline-nav-ink"
               >
-                <Keyboard className="h-4 w-4" strokeWidth={1.75} />
+                <Keyboard className="h-4 w-4" />
               </button>
             </div>
 
-            {user && (
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="flex items-center gap-1.5 rounded-control px-2.5 py-1 text-xs font-semibold text-danger hover:bg-danger-soft"
-                title="Keluar sesi"
-              >
-                <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Keluar</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex min-h-11 items-center gap-1.5 rounded-control border border-white/25 px-3 text-xs font-semibold text-nav-ink hover:bg-white/10 focus-visible:outline-nav-ink"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Keluar</span>
+            </button>
           </div>
         </div>
       </aside>
 
-      {/* Konten Utama (Tanpa Topbar, Judul Halaman Masuk ke Dalam Konten) */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-        {/* Banner Mode Uji Ekstrem */}
-        <div className="px-6 pt-3 empty:hidden">
+      <div inert={menuOpen} className="min-w-0 md:ml-[200px] lg:ml-[248px]">
+        <div className="px-4 pt-3 empty:hidden sm:px-6">
           <WorstCaseBanner />
         </div>
-
-        {/* Wadah Halaman */}
-        <div
-          className={`flex-1 p-6 lg:p-8 ${
-            isPosPage ? 'w-full' : 'mx-auto w-full max-w-[1280px]'
-          }`}
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className={`min-w-0 p-4 sm:p-6 lg:p-8 ${isPosPage ? 'w-full' : 'mx-auto max-w-[1440px]'}`}
         >
-          {/* Kepala Halaman: Judul Halaman dan Aksi Utama */}
           {(pageTitle || headerActions) && (
             <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-              <div className="min-w-0 flex-1">
-                {pageTitle && (
-                  <h1 className="text-2xl font-semibold tracking-tight text-ink">
-                    {pageTitle}
-                  </h1>
-                )}
+              <div className="min-w-0">
+                {pageTitle && <h1 className="text-2xl font-semibold tracking-tight">{pageTitle}</h1>}
                 {pageDescription && (
-                  <p className="mt-1 text-sm text-ink-muted max-w-[72ch]">
-                    {pageDescription}
-                  </p>
+                  <p className="mt-1 max-w-[72ch] text-sm text-ink-soft">{pageDescription}</p>
                 )}
               </div>
-              {headerActions && (
-                <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-                  {headerActions}
-                </div>
-              )}
+              {headerActions}
             </div>
           )}
-
-          {/* Konten Halaman */}
-          <main>{children}</main>
-        </div>
-
-        {/* Modal Panduan Pintasan Papan Ketik */}
-        <KeyboardCheatsheetModal
-          isOpen={isKeyboardModalOpen}
-          onClose={() => setIsKeyboardModalOpen(false)}
-        />
+          {children}
+        </main>
       </div>
+      <KeyboardCheatsheetModal
+        isOpen={isKeyboardModalOpen}
+        onClose={() => setIsKeyboardModalOpen(false)}
+      />
     </div>
   );
 }

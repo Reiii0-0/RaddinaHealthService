@@ -37,6 +37,13 @@ IMPLEMENTATION_PLAN.md
 IMPLEMENTATION_DESIGN.md
 docs/SKILLS_RESEARCH.md
 docs/RADDINA_MASTER_DOCUMENT.md
+docs/IMPLEMENTATION_PLAN_*.md
+docs/IMPLEMENTATION_REPORT_*.md
+docs/STATUS_PROYEK_*.md
+docs/audits/
+docs/plans/
+docs/*.base
+docs/*.canvas
 graphify-out/
 scratch/
 scratch*.png

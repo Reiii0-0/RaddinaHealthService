@@ -1,77 +1,200 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
 import { useAuthStore } from '@/stores/auth.store';
-import { AppShell, AppModuleKey } from '@/components/layout/AppShell';
-import { LoginPage } from '@/pages/LoginPage';
-import { RegisterPage } from '@/pages/RegisterPage';
-import { MedicinesPage } from '@/pages/MedicinesPage';
-import { PbfInvoicesPage } from '@/pages/PbfInvoicesPage';
-import { StockCardsPage } from '@/pages/StockCardsPage';
-import { PosCashierPage } from '@/pages/PosCashierPage';
-import { ParetoDefektaPage } from '@/pages/ParetoDefektaPage';
-import { UsersSipaPage } from '@/pages/UsersSipaPage';
+import {
+  AppShell,
+  getDefaultNavItemForRole,
+  navigateTo,
+  resolveAppRoute,
+} from '@/components/layout/AppShell';
 
-function resolveModuleFromPath(pathname: string): AppModuleKey {
-  if (pathname === '/pos' || pathname === '/cashier' || pathname === '/sales') {
-    return 'pos';
+const LoginPage = lazy(() =>
+  import('@/pages/LoginPage').then((module) => ({ default: module.LoginPage })),
+);
+const RegisterPage = lazy(() =>
+  import('@/pages/RegisterPage').then((module) => ({ default: module.RegisterPage })),
+);
+const MedicinesPage = lazy(() =>
+  import('@/pages/MedicinesPage').then((module) => ({ default: module.MedicinesPage })),
+);
+const PbfInvoicesPage = lazy(() =>
+  import('@/pages/PbfInvoicesPage').then((module) => ({ default: module.PbfInvoicesPage })),
+);
+const StockCardsPage = lazy(() =>
+  import('@/pages/StockCardsPage').then((module) => ({ default: module.StockCardsPage })),
+);
+const PosCashierPage = lazy(() =>
+  import('@/pages/PosCashierPage').then((module) => ({ default: module.PosCashierPage })),
+);
+const ParetoDefektaPage = lazy(() =>
+  import('@/pages/ParetoDefektaPage').then((module) => ({ default: module.ParetoDefektaPage })),
+);
+const UsersSipaPage = lazy(() =>
+  import('@/pages/UsersSipaPage').then((module) => ({ default: module.UsersSipaPage })),
+);
+
+class PageBoundary extends React.Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
-  if (pathname === '/medicines' || pathname === '/catalog') {
-    return 'medicines';
+  render() {
+    return this.state.failed ? (
+      <section role="alert" className="mx-auto max-w-lg p-6">
+        <div className="rounded-panel border border-line bg-surface p-6">
+          <h1 className="text-xl font-semibold text-ink">Halaman gagal dimuat</h1>
+          <p className="mt-2 text-sm text-ink-soft">
+            Berkas aplikasi mungkin diperbarui atau koneksi terputus. Muat ulang halaman untuk mencoba lagi.
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-4 min-h-11 rounded-control bg-action px-4 py-2 text-sm font-semibold text-nav-ink hover:bg-action-hover"
+          >
+            Muat ulang aplikasi
+          </button>
+        </div>
+      </section>
+    ) : (
+      this.props.children
+    );
   }
-  if (pathname === '/invoices' || pathname === '/pbf-invoices') {
-    return 'invoices';
-  }
-  if (pathname === '/stock-cards' || pathname === '/inventory' || pathname === '/batches') {
-    return 'stock-cards';
-  }
-  if (pathname === '/pareto-defekta' || pathname === '/pareto' || pathname === '/defekta') {
-    return 'pareto-defekta';
-  }
-  if (pathname === '/users' || pathname === '/users-sipa' || pathname === '/sipa') {
-    return 'users-sipa';
-  }
-  return 'pos';
 }
 
 export default function App() {
   const user = useAuthStore((s) => s.user);
   const isAuthenticated = Boolean(user);
-  const [authView, setAuthView] = useState<'login' | 'register'>('login');
-  const [currentModule, setCurrentModule] = useState<AppModuleKey>(() =>
-    typeof window !== 'undefined' ? resolveModuleFromPath(window.location.pathname) : 'pos',
-  );
+  const [pathname, setPathname] = useState(() => window.location.pathname);
 
   useEffect(() => {
-    const handlePopState = () => {
-      setCurrentModule(resolveModuleFromPath(window.location.pathname));
-    };
+    const handlePopState = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  const route = resolveAppRoute(pathname);
+  const defaultNav = getDefaultNavItemForRole(user?.role);
+
+  useEffect(() => {
+    if (isAuthenticated && route.kind === 'auth') {
+      navigateTo(defaultNav.path, { replace: true });
+    }
+  }, [isAuthenticated, route.kind, defaultNav.path]);
+
+  const handleAuthSuccess = () => {
+    const nextUser = useAuthStore.getState().user;
+    const nextDefault = getDefaultNavItemForRole(nextUser?.role);
+    const currentRoute = resolveAppRoute(window.location.pathname);
+    if (currentRoute.kind === 'auth' || currentRoute.pathname === '/') {
+      navigateTo(nextDefault.path, { replace: true });
+    }
+  };
+
+  const activeModule =
+    route.kind === 'module'
+      ? route.module
+      : route.kind === 'auth' && isAuthenticated
+        ? defaultNav.key
+        : undefined;
+
+  const isAllowed =
+    user !== null &&
+    ((route.kind === 'module' && route.item.allowedRoles.includes(user.role)) ||
+      (route.kind === 'auth' && defaultNav.allowedRoles.includes(user.role)));
+
+  const resolvedModule =
+    route.kind === 'module' ? route.module : route.kind === 'auth' ? defaultNav.key : undefined;
+  const resolvedInitialTab = route.kind === 'module' ? route.initialTab : undefined;
+
   return (
     <>
-      <Toaster position="bottom-right" richColors closeButton />
+      <Toaster
+        position="bottom-right"
+        closeButton
+        toastOptions={{
+          className: '!border !border-line-input !bg-surface !text-ink',
+        }}
+      />
 
-      {!isAuthenticated ? (
-        authView === 'login' ? (
-          <LoginPage onNavigateToRegister={() => setAuthView('register')} />
-        ) : (
-          <RegisterPage onNavigateToLogin={() => setAuthView('login')} />
-        )
-      ) : (
-        <AppShell
-          activeModule={currentModule}
-          onNavigate={(_path, key) => setCurrentModule(key)}
+      <PageBoundary>
+        <Suspense
+          fallback={
+            <p role="status" className="p-6 text-sm text-ink-soft">
+              Memuat halaman...
+            </p>
+          }
         >
-          {currentModule === 'pos' && <PosCashierPage />}
-          {currentModule === 'medicines' && <MedicinesPage />}
-          {currentModule === 'invoices' && <PbfInvoicesPage />}
-          {currentModule === 'stock-cards' && <StockCardsPage />}
-          {currentModule === 'pareto-defekta' && <ParetoDefektaPage />}
-          {currentModule === 'users-sipa' && <UsersSipaPage />}
-        </AppShell>
-      )}
+          {!isAuthenticated ? (
+            route.kind === 'auth' && route.view === 'register' ? (
+              <RegisterPage
+                onNavigateToLogin={() => navigateTo('/login')}
+                onRegisterSuccess={handleAuthSuccess}
+              />
+            ) : (
+              <LoginPage
+                onNavigateToRegister={() => navigateTo('/register')}
+                onLoginSuccess={handleAuthSuccess}
+              />
+            )
+          ) : (
+            <AppShell activeModule={activeModule}>
+              {route.kind === 'not-found' && (
+                <section
+                  role="status"
+                  className="mx-auto max-w-lg rounded-panel border border-line bg-surface p-6"
+                >
+                  <h1 className="text-xl font-semibold text-ink">Halaman tidak ditemukan</h1>
+                  <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+                    Alamat <span className="font-mono text-ink">{route.pathname}</span> tidak tersedia di sistem apotek. Kembali ke ruang kerja utama untuk melanjutkan.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo(defaultNav.path)}
+                    className="mt-5 inline-flex min-h-11 items-center justify-center rounded-control bg-action px-4 py-2.5 text-sm font-semibold text-nav-ink hover:bg-action-hover"
+                  >
+                    Kembali ke {defaultNav.label}
+                  </button>
+                </section>
+              )}
+
+              {route.kind === 'module' && !isAllowed && (
+                <section
+                  role="alert"
+                  className="mx-auto max-w-lg rounded-panel border border-line bg-surface p-6"
+                >
+                  <h1 className="text-xl font-semibold text-ink">Akses halaman dibatasi</h1>
+                  <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+                    Peran akun Anda tidak memiliki izin untuk membuka modul{' '}
+                    <span className="font-semibold text-ink">{route.item.label}</span>. Gunakan halaman yang sesuai dengan tugas Anda.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo(defaultNav.path)}
+                    className="mt-5 inline-flex min-h-11 items-center justify-center rounded-control bg-action px-4 py-2.5 text-sm font-semibold text-nav-ink hover:bg-action-hover"
+                  >
+                    Kembali ke {defaultNav.label}
+                  </button>
+                </section>
+              )}
+
+              {isAllowed && resolvedModule === 'pos' && <PosCashierPage />}
+              {isAllowed && resolvedModule === 'medicines' && <MedicinesPage />}
+              {isAllowed && resolvedModule === 'invoices' && <PbfInvoicesPage />}
+              {isAllowed && resolvedModule === 'stock-cards' && <StockCardsPage />}
+              {isAllowed && resolvedModule === 'pareto-defekta' && (
+                <ParetoDefektaPage
+                  key={resolvedInitialTab ?? 'pareto'}
+                  initialTab={resolvedInitialTab ?? 'pareto'}
+                />
+              )}
+              {isAllowed && resolvedModule === 'users-sipa' && <UsersSipaPage />}
+            </AppShell>
+          )}
+        </Suspense>
+      </PageBoundary>
     </>
   );
 }

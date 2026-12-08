@@ -5,6 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { JwtUserPayload } from '../decorators/current-user.decorator';
+import { isDateAfterJakartaToday, toJakartaDateIso } from '../timezone';
 
 @Injectable()
 export class ActiveSipaGuard implements CanActivate {
@@ -33,12 +34,12 @@ export class ActiveSipaGuard implements CanActivate {
       );
     }
 
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const isSipaValid = new Date(user.sipaExpiryDate) > new Date(todayIso);
+    const todayIso = toJakartaDateIso();
+    const isSipaValid = isDateAfterJakartaToday(user.sipaExpiryDate);
 
     if (!isSipaValid) {
       throw new ForbiddenException(
-        `Otorisasi tindakan kefarmasian ditolak karena SIPA Apoteker (${trimmedSipa}) berstatus KEDALUWARSA sejak tanggal ${user.sipaExpiryDate} (tanggal pemeriksaan: ${todayIso}). Penerbitan Surat Pesanan hanya dapat diproses apabila tanggal masa berlaku SIPA lebih besar daripada tanggal hari ini. Silakan perbarui masa berlaku SIPA Anda melalui Pemilik Apotek (OWNER) sebelum melanjutkan.`,
+        `Otorisasi tindakan kefarmasian ditolak karena SIPA Apoteker (${trimmedSipa}) berstatus KEDALUWARSA sejak tanggal ${user.sipaExpiryDate} (tanggal pemeriksaan WIB: ${todayIso}). Penerbitan Surat Pesanan hanya dapat diproses apabila tanggal masa berlaku SIPA lebih besar daripada tanggal hari ini. Silakan perbarui masa berlaku SIPA Anda melalui Pemilik Apotek (OWNER) sebelum melanjutkan.`,
       );
     }
 

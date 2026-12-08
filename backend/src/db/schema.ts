@@ -303,6 +303,8 @@ export const stockCards = pgTable(
 export const salesTransactions = pgTable('sales_transactions', {
   id: uuid('id').defaultRandom().primaryKey(),
   receiptNumber: varchar('receipt_number', { length: 64 }).notNull().unique(),
+  idempotencyKey: varchar('idempotency_key', { length: 256 }).unique(),
+  requestHash: varchar('request_hash', { length: 64 }),
   cashierId: uuid('cashier_id')
     .notNull()
     .references(() => users.id, { onDelete: 'restrict' }),
@@ -368,6 +370,8 @@ export const saleItemBatchAllocations = pgTable(
 export const purchaseOrders = pgTable('purchase_orders', {
   id: uuid('id').defaultRandom().primaryKey(),
   spNumber: varchar('sp_number', { length: 64 }).notNull().unique(),
+  idempotencyKey: varchar('idempotency_key', { length: 256 }).unique(),
+  requestHash: varchar('request_hash', { length: 64 }),
   supplierId: uuid('supplier_id')
     .notNull()
     .references(() => suppliers.id, { onDelete: 'restrict' }),

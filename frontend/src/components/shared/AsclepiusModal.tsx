@@ -1,6 +1,8 @@
+import { lazy, Suspense } from 'react';
+import { AccessibleDialog } from './AccessibleDialog';
 import React, { useEffect } from 'react';
 import { X, Sparkles, Activity } from 'lucide-react';
-import { Asclepius3DExperience } from './Asclepius3DExperience';
+const Asclepius3DExperience = lazy(() => import('./Asclepius3DExperience').then((module) => ({ default: module.Asclepius3DExperience })));
 
 interface AsclepiusModalProps {
   isOpen: boolean;
@@ -11,30 +13,14 @@ export const AsclepiusModal: React.FC<AsclepiusModalProps> = ({
   isOpen,
   onClose,
 }) => {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+
 
   if (!isOpen) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="asclepius-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-sm"
-      onClick={onClose}
-    >
+    <AccessibleDialog open={isOpen} onClose={onClose} labelledBy="asclepius-modal-title" className="w-full max-w-4xl">
       <div
-        className="modal-panel-enter relative w-full max-w-4xl bg-[#062A27] border border-emerald-800/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        className="modal-panel-enter relative w-full max-w-4xl bg-[#062A27] border border-emerald-800/60 rounded-2xl  overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Top Header */}
@@ -45,7 +31,7 @@ export const AsclepiusModal: React.FC<AsclepiusModalProps> = ({
             </div>
             <div>
               <h2 id="asclepius-modal-title" className="text-sm font-bold text-white tracking-wide">
-                Inspeksi 3D Asklepios &amp; Bio-Intelligence
+                Lambang Asklepios 3D
               </h2>
               <p className="text-[11px] text-emerald-300/70 font-mono">
                 Visualisasi Lambang Farmasi &amp; Struktur Molekuler WebGL
@@ -57,7 +43,7 @@ export const AsclepiusModal: React.FC<AsclepiusModalProps> = ({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-emerald-300/70 hover:text-white hover:bg-emerald-900/60 transition"
-            title="Tutup (Esc)"
+            aria-label="Tutup dialog" title="Tutup (Esc)"
           >
             <X className="w-5 h-5" />
           </button>
@@ -65,12 +51,13 @@ export const AsclepiusModal: React.FC<AsclepiusModalProps> = ({
 
         {/* 3D Canvas Body */}
         <div className="p-4 sm:p-6">
+          <Suspense fallback={<div className="flex min-h-48 items-center justify-center text-sm text-ink-muted">Memuat visualisasi 3D...</div>}>
           <Asclepius3DExperience
             compact={false}
             className="w-full"
             initialMode="asclepius"
             showControls={true}
-          />
+          /></Suspense>
         </div>
 
         {/* Modal Footer */}
@@ -78,7 +65,7 @@ export const AsclepiusModal: React.FC<AsclepiusModalProps> = ({
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-emerald-400" />
             <span className="font-mono text-[11px]">
-              Greek Classical Symbol of Medicine &amp; Ethical Stewardship
+              Visualisasi interaktif lambang farmasi
             </span>
           </div>
 
@@ -91,6 +78,6 @@ export const AsclepiusModal: React.FC<AsclepiusModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 };

@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   History,
-  ImageIcon,
   Pencil,
   Pill,
   Plus,
@@ -10,26 +9,55 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { categoriesApi, medicinesApi } from '@/lib/api-client';
-import {
-  computeDaysUntilExpiry,
-  formatNumberId,
-  formatRupiah,
-} from '@/lib/formatters';
-import { ConfirmModal } from '@/components/shared/ConfirmModal';
-import { StatusBadge } from '@/components/shared/StatusBadge';
-import { MedicineFormModal } from '@/components/inventory/MedicineFormModal';
-import { StockCardDrawer } from '@/components/inventory/StockCardDrawer';
-import { useAuthStore } from '@/stores/auth.store';
 import type {
   CreateMedicineRequestDto,
   MedicineSummaryDto,
 } from '@shared/api-contracts';
-import type { CategoryDto } from '@/lib/api-client';
+import { categoriesApi, medicinesApi, type CategoryDto } from '@/lib/api-client';
+import {
+  formatDateId,
+  formatNumberId,
+  formatRupiah,
+} from '@/lib/formatters';
+import { useAuthStore } from '@/stores/auth.store';
+import { Pagination } from '@/components/shared/Pagination';
+import { ConfirmModal } from '@/components/shared/ConfirmModal';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { MedicineFormModal } from '@/components/inventory/MedicineFormModal';
+import { StockCardDrawer } from '@/components/inventory/StockCardDrawer';
 
 type StockStatusFilter = 'ALL' | 'LOW' | 'EMPTY' | 'NEAR_ED';
 
+function getJakartaDaysUntil(dateInput: string | null | undefined): number | undefined {
+  if (!dateInput) return undefined;
+  const isoPart = dateInput.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoPart);
+  if (!match) return undefined;
+  const todayIso = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
+function getBaseSellingPrice(med: MedicineSummaryDto): number | null {
+  const baseUom = med.uomConversions.find((uom) => uom.multiplierToBase === 1);
+  return baseUom ? baseUom.sellingPriceRegular : null;
+}
+
 export const MedicinesPage: React.FC = () => {
+  const requestId = useRef(0);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [meta, setMeta] = useState({ page: 1, limit: 25, totalItems: 0, totalPages: 1 });
+  const [loadError, setLoadError] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [medicines, setMedicines] = useState<MedicineSummaryDto[]>([]);
   const [categories, setCategories] = useState<CategoryDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -38,7 +66,6 @@ export const MedicinesPage: React.FC = () => {
   const [selectedPareto, setSelectedPareto] = useState('');
   const [statusFilter, setStatusFilter] = useState<StockStatusFilter>('ALL');
 
-  // Modal & Drawer State
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingMedicine, setEditingMedicine] = useState<MedicineSummaryDto | null>(null);
   const [inspectingMedicine, setInspectingMedicine] = useState<MedicineSummaryDto | null>(null);
@@ -54,35 +81,52 @@ export const MedicinesPage: React.FC = () => {
 
   useEffect(() => {
     loadMedicines();
-  }, [search, selectedCategory, selectedPareto]);
+  }, [search, selectedCategory, selectedPareto, statusFilter, page, limit]);
 
   const loadCategories = async () => {
     try {
       const data = await categoriesApi.list();
       setCategories(data);
     } catch {
-      // Diamkan bila kategori gagal termuat sesaat
+      toast.error('Kategori gagal dimuat. Periksa koneksi dan segarkan halaman.');
     }
   };
 
   const loadMedicines = async () => {
+    const current = ++requestId.current;
     setIsLoading(true);
+    setLoadError('');
     try {
       const res = await medicinesApi.list({
         search: search || undefined,
         categoryId: selectedCategory || undefined,
-        paretoClass: (selectedPareto as any) || undefined,
-        limit: 100,
+        paretoClass:
+          selectedPareto === 'A' || selectedPareto === 'B' || selectedPareto === 'C'
+            ? selectedPareto
+            : undefined,
+        stockStatus: statusFilter,
+        page,
+        limit,
       });
+      if (current !== requestId.current) return;
       setMedicines(res.items);
-    } catch (err: any) {
-      toast.error('Tidak dapat terhubung ke server. Periksa koneksi lalu muat ulang.');
+      setMeta(res.meta);
+    } catch (err: unknown) {
+      if (current === requestId.current) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Katalog gagal dimuat. Periksa koneksi lalu segarkan data.',
+        );
+      }
     } finally {
-      setIsLoading(false);
+      if (current === requestId.current) setIsLoading(false);
     }
   };
 
   const handleSaveMedicine = async (dto: CreateMedicineRequestDto) => {
+    if (isSaving) return;
+    setIsSaving(true);
     try {
       if (editingMedicine) {
         await medicinesApi.update(editingMedicine.id, dto);
@@ -94,19 +138,27 @@ export const MedicinesPage: React.FC = () => {
       setIsFormModalOpen(false);
       setEditingMedicine(null);
       loadMedicines();
-    } catch (err: any) {
-      toast.error(err.message || 'Gagal menyimpan data obat. Periksa kelengkapan field.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
   const executeDeleteMedicine = async (med: MedicineSummaryDto) => {
+    if (isDeleting) return;
+    setIsDeleting(true);
     try {
       await medicinesApi.remove(med.id);
-      toast.success(`Obat ${med.name} dinonaktifkan atau dihapus dari katalog.`);
+      toast.success(`Obat ${med.name} telah dinonaktifkan dari katalog.`);
       setMedicineToDelete(null);
       loadMedicines();
-    } catch (err: any) {
-      toast.error('Gagal menghapus obat karena memiliki keterkaitan mutasi stok.');
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Obat gagal dinonaktifkan. Periksa koneksi lalu coba lagi.',
+      );
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -115,32 +167,20 @@ export const MedicinesPage: React.FC = () => {
     setIsStockDrawerOpen(true);
   };
 
-  // Filter lokal status stok
-  const filteredMedicines = medicines.filter((m) => {
-    if (statusFilter === 'LOW') {
-      return m.totalActiveStockBaseUnit > 0 && m.totalActiveStockBaseUnit <= m.minStockBaseUnit;
-    }
-    if (statusFilter === 'EMPTY') {
-      return m.totalActiveStockBaseUnit === 0;
-    }
-    if (statusFilter === 'NEAR_ED') {
-      if (!m.earliestExpiryDate) return false;
-      const days = computeDaysUntilExpiry(m.earliestExpiryDate);
-      return days !== null && days > 0 && days <= 90;
-    }
-    return true;
-  });
+  const statusTabs: Array<{ value: StockStatusFilter; label: string }> = [
+    { value: 'ALL', label: 'Semua' },
+    { value: 'LOW', label: 'Menipis' },
+    { value: 'EMPTY', label: 'Habis' },
+    { value: 'NEAR_ED', label: 'Mendekati ED' },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Kepala Halaman: Judul & Aksi Utama (Satu tugas utama per layar) */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">
-            Obat
-          </h1>
-          <p className="mt-1 text-sm text-ink-muted">
-            Katalog master obat, penetapan harga multi-UOM, dan pemantauan masa berlaku
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">Obat</h1>
+          <p className="mt-1 text-sm text-ink-soft">
+            Katalog obat, harga satuan dasar, stok layak jual, dan tanggal kedaluwarsa terdekat
           </p>
         </div>
 
@@ -151,7 +191,7 @@ export const MedicinesPage: React.FC = () => {
               setEditingMedicine(null);
               setIsFormModalOpen(true);
             }}
-            className="flex h-10 items-center gap-2 rounded-control bg-action px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-action-hover active:bg-action-press"
+            className="inline-flex min-h-10 items-center gap-2 rounded-control bg-action px-4 text-sm font-semibold text-nav-ink transition-colors hover:bg-action-hover active:bg-action-press"
           >
             <Plus className="h-4 w-4" />
             <span>Tambah obat</span>
@@ -159,25 +199,30 @@ export const MedicinesPage: React.FC = () => {
         )}
       </div>
 
-      {/* Satu Baris Alat (Pencarian, Kategori & Segmen Status) Sesuai DESIGN.md Section 8.3 */}
+      {/* Filter Ringkas */}
       <div className="flex flex-wrap items-center gap-3">
-        {/* Field Pencarian */}
-        <div className="relative min-w-[240px] flex-1">
+        <div className="relative min-w-[220px] flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Cari obat"
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder="Cari nama obat, SKU, atau zat aktif..."
-            className="h-10 w-full rounded-control border border-line-input bg-surface pl-10 pr-3.5 text-xs text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+            className="h-10 w-full rounded-control border border-line-input bg-surface pl-10 pr-3.5 text-sm text-ink placeholder:text-ink-muted focus:border-action focus:outline-none"
           />
         </div>
 
-        {/* Pemilih Kategori */}
         <select
           value={selectedCategory}
-          onChange={(e) => setSelectedCategory(e.target.value)}
-          className="h-10 rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+          onChange={(e) => {
+            setSelectedCategory(e.target.value);
+            setPage(1);
+          }}
+          className="h-10 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none"
           aria-label="Filter kategori obat"
         >
           <option value="">Semua kategori</option>
@@ -188,11 +233,13 @@ export const MedicinesPage: React.FC = () => {
           ))}
         </select>
 
-        {/* Pemilih Kelas Pareto */}
         <select
           value={selectedPareto}
-          onChange={(e) => setSelectedPareto(e.target.value)}
-          className="h-10 rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+          onChange={(e) => {
+            setSelectedPareto(e.target.value);
+            setPage(1);
+          }}
+          className="h-10 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none"
           aria-label="Filter kelas Pareto"
         >
           <option value="">Semua Pareto</option>
@@ -201,96 +248,227 @@ export const MedicinesPage: React.FC = () => {
           <option value="C">Kelas C (5% omzet)</option>
         </select>
 
-        {/* Segmen Status Stok Sesuai DESIGN.md 8.3 */}
-        <div className="inline-flex rounded-control border border-line bg-sunken p-1">
-          <button
-            type="button"
-            onClick={() => setStatusFilter('ALL')}
-            className={`rounded-control px-2.5 py-1 text-xs font-semibold transition-colors ${
-              statusFilter === 'ALL'
-                ? 'border border-line bg-surface text-ink shadow-xs'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            Semua
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('LOW')}
-            className={`rounded-control px-2.5 py-1 text-xs font-semibold transition-colors ${
-              statusFilter === 'LOW'
-                ? 'border border-line bg-surface text-ink shadow-xs'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            Menipis
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('EMPTY')}
-            className={`rounded-control px-2.5 py-1 text-xs font-semibold transition-colors ${
-              statusFilter === 'EMPTY'
-                ? 'border border-line bg-surface text-ink shadow-xs'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            Habis
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('NEAR_ED')}
-            className={`rounded-control px-2.5 py-1 text-xs font-semibold transition-colors ${
-              statusFilter === 'NEAR_ED'
-                ? 'border border-line bg-surface text-ink shadow-xs'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            Mendekati ED
-          </button>
+        <div className="inline-flex flex-wrap rounded-control border border-line bg-sunken p-1">
+          {statusTabs.map((tab) => (
+            <button
+              key={tab.value}
+              type="button"
+              aria-pressed={statusFilter === tab.value}
+              onClick={() => {
+                setStatusFilter(tab.value);
+                setPage(1);
+              }}
+              className={`rounded-control px-3 py-1.5 text-xs font-semibold transition-colors ${
+                statusFilter === tab.value
+                  ? 'border border-line-input bg-selected text-ink'
+                  : 'text-ink-soft hover:text-ink'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {/* Tombol Segarkan */}
         <button
           type="button"
           onClick={loadMedicines}
           disabled={isLoading}
           className="flex h-10 w-10 items-center justify-center rounded-control border border-line-input bg-surface text-ink-soft hover:bg-hover active:bg-selected disabled:opacity-50"
           title="Segarkan data obat"
+          aria-label="Segarkan data obat"
         >
           <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin text-action' : ''}`} />
         </button>
       </div>
 
-      {/* Tabel Tunggal Dibungkus Panel Putih Sesuai DESIGN.md Section 7.4 & 8.3 */}
-      <div className="rounded-panel border border-line bg-surface overflow-hidden shadow-2xs">
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-control border border-danger bg-danger-soft p-4 text-sm text-danger-ink"
+        >
+          {loadError}{' '}
+          <button type="button" onClick={loadMedicines} className="ml-2 font-semibold underline">
+            Coba muat ulang
+          </button>
+        </div>
+      )}
+
+      {/* Tampilan Ponsel (< md): Prioritaskan Nama, Harga, Stok, ED Terdekat, dan Aksi Eksplisit */}
+      <div className="overflow-hidden rounded-panel border border-line bg-surface md:hidden">
+        {isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
+            <RefreshCw className="h-4 w-4 animate-spin text-action" />
+            <span>Memuat katalog obat...</span>
+          </div>
+        ) : medicines.length === 0 ? (
+          <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-selected text-action">
+              <Pill className="h-5 w-5" />
+            </div>
+            <p className="text-sm font-semibold text-ink">Belum ada obat yang cocok dengan filter</p>
+            <p className="mt-1 text-xs text-ink-muted">
+              Ubah kata kunci pencarian atau tambahkan obat baru ke katalog apotek.
+            </p>
+            {isManager && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingMedicine(null);
+                  setIsFormModalOpen(true);
+                }}
+                className="mt-4 inline-flex min-h-10 items-center gap-1.5 rounded-control bg-action px-4 text-xs font-semibold text-nav-ink hover:bg-action-hover"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Tambah obat</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-line">
+            {medicines.map((med) => {
+              const daysUntilExpiry = getJakartaDaysUntil(med.earliestExpiryDate);
+              const basePrice = getBaseSellingPrice(med);
+              const isLowStock =
+                med.totalActiveStockBaseUnit === 0 ||
+                med.totalActiveStockBaseUnit <= med.minStockBaseUnit;
+
+              return (
+                <article key={med.id} className="space-y-3 p-4">
+                  <div className="flex items-start gap-3">
+                    {med.imagePath && (
+                      <img
+                        src={med.imagePath}
+                        alt=""
+                        className="h-10 w-10 shrink-0 rounded-control border border-line object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <h2 className="break-words text-sm font-semibold text-ink">{med.name}</h2>
+                      <p className="mt-0.5 text-xs text-ink-soft">
+                        {med.activeIngredient} · <span className="font-mono text-ink-muted">{med.sku}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <dl className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <dt className="text-ink-muted">Harga dasar</dt>
+                      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-ink">
+                        {basePrice !== null ? formatRupiah(basePrice) : 'Belum diatur'}
+                      </dd>
+                      <dd className="text-ink-muted">per {med.baseUnit}</dd>
+                    </div>
+
+                    <div>
+                      <dt className="text-ink-muted">Stok layak jual</dt>
+                      <dd
+                        className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                          isLowStock ? 'text-danger-ink' : 'text-ink'
+                        }`}
+                      >
+                        {formatNumberId(med.totalActiveStockBaseUnit)} {med.baseUnit}
+                      </dd>
+                      <dd className="tabular-nums text-ink-muted">
+                        Min {formatNumberId(med.minStockBaseUnit)}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {daysUntilExpiry !== undefined ? (
+                      <StatusBadge kind="batch" daysUntilExpiry={daysUntilExpiry} compact />
+                    ) : (
+                      <span className="text-xs text-ink-muted">Belum ada batch</span>
+                    )}
+                    {med.earliestExpiryDate && (
+                      <span className="tabular-nums text-xs text-ink-muted">
+                        ED {formatDateId(med.earliestExpiryDate)}
+                      </span>
+                    )}
+                    <StatusBadge kind="drug" status={med.classification} compact />
+                    <StatusBadge kind="pareto" status={med.paretoClass} label={`Pareto ${med.paretoClass}`} compact />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenStockCard(med)}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
+                    >
+                      <History className="h-3.5 w-3.5 text-action" />
+                      <span>Kartu stok &amp; detail</span>
+                    </button>
+
+                    {isManager && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMedicine(med);
+                            setIsFormModalOpen(true);
+                          }}
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-action" />
+                          <span>Edit</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setMedicineToDelete(med)}
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-danger bg-danger-soft px-3 py-1.5 text-xs font-semibold text-danger-ink hover:opacity-90"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Nonaktifkan</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+        <Pagination
+          meta={meta}
+          onPage={setPage}
+          onLimit={(next) => {
+            setLimit(next);
+            setPage(1);
+          }}
+          busy={isLoading}
+        />
+      </div>
+
+      {/* Tampilan Desktop (md+): Tabel Semantik */}
+      <div className="hidden overflow-hidden rounded-panel border border-line bg-surface md:block">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-line bg-surface text-ink-muted">
-              <tr className="h-10 text-[11px] font-semibold">
-                <th className="px-4 py-2">Obat</th>
-                <th className="px-3 py-2">Golongan &amp; Pareto</th>
-                <th className="px-3 py-2">Kategori</th>
-                <th className="px-3 py-2">Satuan &amp; harga reguler</th>
-                <th className="px-3 py-2 text-right">Stok layak jual</th>
-                <th className="px-3 py-2 text-center">ED terdekat</th>
-                <th className="px-4 py-2 text-right">Aksi</th>
+          <table className="w-full min-w-[960px] text-left text-sm">
+            <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
+              <tr className="h-10 text-xs font-semibold">
+                <th scope="col" className="px-4 py-2">Obat</th>
+                <th scope="col" className="px-3 py-2 text-right">Harga dasar</th>
+                <th scope="col" className="px-3 py-2 text-right">Stok layak jual</th>
+                <th scope="col" className="px-3 py-2">ED terdekat</th>
+                <th scope="col" className="px-3 py-2">Golongan &amp; Pareto</th>
+                <th scope="col" className="px-4 py-2 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-ink">
               {isLoading ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center text-ink-muted">
+                  <td colSpan={6} className="py-16 text-center text-ink-muted">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <RefreshCw className="h-5 w-5 animate-spin text-action" />
                       <span>Memuat katalog obat...</span>
                     </div>
                   </td>
                 </tr>
-              ) : filteredMedicines.length === 0 ? (
+              ) : medicines.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center">
+                  <td colSpan={6} className="py-16 text-center">
                     <div className="flex flex-col items-center justify-center">
-                      <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-mint text-ink">
+                      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-selected text-action">
                         <Pill className="h-6 w-6" />
                       </div>
                       <p className="text-sm font-semibold text-ink">
@@ -306,7 +484,7 @@ export const MedicinesPage: React.FC = () => {
                             setEditingMedicine(null);
                             setIsFormModalOpen(true);
                           }}
-                          className="mt-4 flex h-9 items-center gap-1.5 rounded-control bg-mint px-3 text-xs font-semibold text-ink hover:bg-mint/80"
+                          className="mt-4 inline-flex min-h-9 items-center gap-1.5 rounded-control bg-action px-3.5 text-xs font-semibold text-nav-ink hover:bg-action-hover"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           <span>Tambah obat</span>
@@ -316,106 +494,97 @@ export const MedicinesPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredMedicines.map((med) => {
-                  const daysUntilExpiry = med.earliestExpiryDate
-                    ? (computeDaysUntilExpiry(med.earliestExpiryDate) ?? undefined)
-                    : undefined;
+                medicines.map((med) => {
+                  const daysUntilExpiry = getJakartaDaysUntil(med.earliestExpiryDate);
+                  const basePrice = getBaseSellingPrice(med);
+                  const isLowStock =
+                    med.totalActiveStockBaseUnit === 0 ||
+                    med.totalActiveStockBaseUnit <= med.minStockBaseUnit;
 
                   return (
                     <tr
                       key={med.id}
-                      onClick={() => handleOpenStockCard(med)}
-                      className="cursor-pointer transition-colors hover:bg-hover h-14"
+                      className="transition-colors hover:bg-hover"
                     >
-                      <td className="px-4 py-2.5">
+                      <td className="max-w-[340px] px-4 py-3">
                         <div className="flex items-center gap-3">
-                          {med.imagePath ? (
+                          {med.imagePath && (
                             <img
                               src={med.imagePath}
                               alt=""
                               className="h-10 w-10 shrink-0 rounded-control border border-line object-cover"
                             />
-                          ) : (
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-line bg-sunken text-ink-muted">
-                              <ImageIcon className="h-4 w-4" />
-                            </div>
                           )}
-                          <div>
-                            <div className="font-semibold text-ink text-sm">
+                          <div className="min-w-0">
+                            <div className="break-words text-sm font-semibold text-ink">
                               {med.name}
                             </div>
-                            <div className="text-[11px] text-ink-muted">
-                              Zat aktif: <span className="text-ink-soft font-medium">{med.activeIngredient}</span>
+                            <div className="mt-0.5 text-xs text-ink-soft">
+                              {med.activeIngredient} · {med.categoryName} ·{' '}
+                              <span className="font-mono text-ink-muted">{med.sku}</span>
                             </div>
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex flex-col items-start gap-1">
-                          <StatusBadge kind="drug" status={med.classification} compact />
-                          <StatusBadge kind="pareto" status={med.paretoClass} compact />
+                      <td className="px-3 py-3 text-right">
+                        <div className="whitespace-nowrap font-semibold tabular-nums text-ink">
+                          {basePrice !== null ? formatRupiah(basePrice) : 'Belum diatur'}
+                        </div>
+                        <div className="mt-0.5 text-xs text-ink-muted">
+                          per {med.baseUnit} ({med.uomConversions.length} kemasan)
                         </div>
                       </td>
 
-                      <td className="px-3 py-2.5 text-xs text-ink-soft font-medium">
-                        {med.categoryName}
-                      </td>
-
-                      <td className="px-3 py-2.5">
-                        <div className="space-y-0.5">
-                          {med.uomConversions.map((uom) => (
-                            <div
-                              key={uom.unitName}
-                              className="flex items-center gap-2 font-mono text-[11px]"
-                            >
-                              <span className="w-12 text-ink-soft font-medium">
-                                {uom.unitName}
-                              </span>
-                              <span className="text-ink-muted text-[10px]">
-                                (x{uom.multiplierToBase})
-                              </span>
-                              <span className="font-semibold text-ink tabular-nums">
-                                {formatRupiah(uom.sellingPriceRegular)}
-                              </span>
-                            </div>
-                          ))}
+                      <td className="px-3 py-3 text-right">
+                        <div
+                          className={`whitespace-nowrap text-sm font-semibold tabular-nums ${
+                            isLowStock ? 'text-danger-ink' : 'text-ink'
+                          }`}
+                        >
+                          {formatNumberId(med.totalActiveStockBaseUnit)} {med.baseUnit}
+                        </div>
+                        <div className="mt-0.5 tabular-nums text-xs text-ink-muted">
+                          Min {formatNumberId(med.minStockBaseUnit)}
                         </div>
                       </td>
 
-                      <td className="px-3 py-2.5 text-right">
-                        <div className="tabular-nums font-mono text-sm font-semibold text-ink">
-                          {formatNumberId(med.totalActiveStockBaseUnit)}
-                        </div>
-                        <div className="text-[10px] text-ink-muted font-mono">
-                          {med.baseUnit} (min: {med.minStockBaseUnit})
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-2.5 text-center" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-3 py-3">
                         {daysUntilExpiry !== undefined ? (
-                          <StatusBadge
-                            kind="batch"
-                            daysUntilExpiry={daysUntilExpiry}
-                            compact
-                          />
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusBadge kind="batch" daysUntilExpiry={daysUntilExpiry} compact />
+                            {med.earliestExpiryDate && (
+                              <span className="tabular-nums text-xs text-ink-muted">
+                                {formatDateId(med.earliestExpiryDate)}
+                              </span>
+                            )}
+                          </div>
                         ) : (
-                          <span className="text-[11px] text-ink-muted italic">
-                            Belum ada batch
-                          </span>
+                          <span className="text-xs text-ink-muted">Belum ada batch</span>
                         )}
                       </td>
 
-                      <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center gap-1">
+                      <td className="px-3 py-3">
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge kind="drug" status={med.classification} compact />
+                          <StatusBadge
+                            kind="pareto"
+                            status={med.paretoClass}
+                            label={`Pareto ${med.paretoClass}`}
+                            compact
+                          />
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleOpenStockCard(med)}
-                            className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
-                            title="Buka kartu stok & sediaan 3D"
-                            aria-label={`Buka kartu stok ${med.name}`}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
                           >
-                            <History className="h-4 w-4" />
+                            <History className="h-3.5 w-3.5 text-action" />
+                            <span>Kartu stok &amp; detail</span>
                           </button>
 
                           {isManager && (
@@ -426,21 +595,19 @@ export const MedicinesPage: React.FC = () => {
                                   setEditingMedicine(med);
                                   setIsFormModalOpen(true);
                                 }}
-                                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
-                                title="Ubah data obat"
-                                aria-label={`Ubah data obat ${med.name}`}
+                                className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
                               >
-                                <Pencil className="h-4 w-4" />
+                                <Pencil className="h-3.5 w-3.5 text-action" />
+                                <span>Edit</span>
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => setMedicineToDelete(med)}
-                                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-danger-soft hover:text-danger-ink"
-                                title="Hapus atau nonaktifkan obat"
-                                aria-label={`Hapus obat ${med.name}`}
+                                className="inline-flex min-h-9 items-center gap-1 rounded-control border border-danger bg-danger-soft px-2.5 py-1 text-xs font-semibold text-danger-ink hover:opacity-90"
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Nonaktifkan</span>
                               </button>
                             </>
                           )}
@@ -453,9 +620,17 @@ export const MedicinesPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <Pagination
+          meta={meta}
+          onPage={setPage}
+          onLimit={(next) => {
+            setLimit(next);
+            setPage(1);
+          }}
+          busy={isLoading}
+        />
       </div>
 
-      {/* Form Modal Obat Sesuai DESIGN.md Section 8.3 (720px wide, 3 sections divided by line) */}
       {isFormModalOpen && (
         <MedicineFormModal
           isOpen={isFormModalOpen}
@@ -465,11 +640,23 @@ export const MedicinesPage: React.FC = () => {
             setIsFormModalOpen(false);
             setEditingMedicine(null);
           }}
+          isSubmitting={isSaving}
+          onUpdateCategory={async (id, name) => {
+            const category = await categoriesApi.update(id, { name });
+            setCategories((previous) =>
+              previous.map((item) => (item.id === id ? category : item)),
+            );
+            return category;
+          }}
+          onCreateCategory={async (name) => {
+            const category = await categoriesApi.create({ name });
+            setCategories((previous) => [...previous, category]);
+            return category;
+          }}
           onSubmit={(dto) => handleSaveMedicine(dto)}
         />
       )}
 
-      {/* Laci Stok Obat Sesuai DESIGN.md Section 8.3 (480px wide) */}
       {isStockDrawerOpen && inspectingMedicine && (
         <StockCardDrawer
           isOpen={isStockDrawerOpen}
@@ -479,6 +666,9 @@ export const MedicinesPage: React.FC = () => {
             setInspectingMedicine(null);
           }}
           onImageUpdated={(newImagePath) => {
+            setInspectingMedicine((current) =>
+              current ? { ...current, imagePath: newImagePath } : current,
+            );
             setMedicines((prev) =>
               prev.map((m) =>
                 m.id === inspectingMedicine.id ? { ...m, imagePath: newImagePath } : m,
@@ -488,12 +678,20 @@ export const MedicinesPage: React.FC = () => {
         />
       )}
 
-      {/* Dialog Konfirmasi Hapus */}
       <ConfirmModal
         isOpen={Boolean(medicineToDelete)}
-        title="Hapus atau nonaktifkan obat"
-        description={`Apakah Anda yakin ingin menghapus atau menonaktifkan ${medicineToDelete?.name}? Jika obat memiliki catatan transaksi, sistem akan menonaktifkannya secara aman.`}
-        confirmLabel="Hapus obat"
+        isPending={isDeleting}
+        title={
+          medicineToDelete
+            ? `Nonaktifkan ${medicineToDelete.name}?`
+            : 'Nonaktifkan obat'
+        }
+        description={
+          medicineToDelete
+            ? `Obat ${medicineToDelete.name} (${medicineToDelete.sku}) akan dinonaktifkan dari katalog penjualan. Jika obat sudah memiliki riwayat transaksi, catatan mutasi stok tetap tersimpan aman.`
+            : 'Obat akan dinonaktifkan dari katalog penjualan.'
+        }
+        confirmLabel="Nonaktifkan obat"
         cancelLabel="Batal"
         variant="danger"
         onConfirm={() => {

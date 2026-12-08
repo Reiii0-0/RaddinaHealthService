@@ -1,12 +1,14 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
-import { JwtUserPayload } from '../../common';
+import { jakartaYear, JwtUserPayload } from '../../common';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   medicines,
@@ -62,6 +64,15 @@ export class PurchaseOrdersService {
     dto: CreatePurchaseOrderDto,
     pharmacist: JwtUserPayload,
   ): Promise<PurchaseOrderDetailDto> {
+    const rawKey = dto.idempotencyKey?.trim();
+    if (dto.idempotencyKey !== undefined && (!rawKey || rawKey.length > 256)) {
+      throw new BadRequestException(
+        'Penerbitan Surat Pesanan gagal karena kunci idempotensi kosong atau melebihi 256 karakter. Muat ulang draf pengadaan lalu kirim ulang pesanan.',
+      );
+    }
+    const idempotencyKey = rawKey || null;
+    const normalizedNotes = dto.notes?.trim() || null;
+
     // 1. Validasi keberadaan dan status aktif pemasok PBF
     const supplierRows = await this.db
       .select()
@@ -75,8 +86,6 @@ export class PurchaseOrdersService {
       );
     }
 
-    const supplier = supplierRows[0];
-
     // 2. Validasi kelayakan nomor SIPA apoteker pembuat
     const trimmedSipa = pharmacist.noSipa?.trim();
     if (!trimmedSipa) {
@@ -87,10 +96,13 @@ export class PurchaseOrdersService {
 
     // 3. Validasi keberadaan obat yang dipesan
     const medicineIds = dto.items.map((i) => i.medicineId);
+    if (new Set(medicineIds).size !== medicineIds.length) {
+      throw new BadRequestException('Penerbitan SP gagal. Obat yang sama tercantum lebih dari sekali. Gabungkan jumlah pesanan dalam satu baris per obat.');
+    }
     const existingMedicines = await this.db
       .select()
       .from(medicines)
-      .where(inArray(medicines.id, medicineIds));
+      .where(and(inArray(medicines.id, medicineIds), eq(medicines.isActive, true)));
 
     if (existingMedicines.length !== medicineIds.length) {
       throw new NotFoundException(
@@ -98,27 +110,68 @@ export class PurchaseOrdersService {
       );
     }
 
-    // 4. Pembentukan nomor urut SP unik: SP-YYYY-XXXX
-    const currentYear = new Date().getFullYear();
-    const countRows = await this.db
-      .select({ total: sql<number>`count(*)::int` })
-      .from(purchaseOrders)
-      .where(sql`EXTRACT(YEAR FROM ${purchaseOrders.createdAt}) = ${currentYear}`);
+    const sortedItemsForHash = [...dto.items]
+      .map((item) => ({
+        medicineId: item.medicineId,
+        orderedBaseQty: item.orderedBaseQty,
+        estimatedUnitCost: item.estimatedUnitCost?.trim() || null,
+      }))
+      .sort((a, b) => a.medicineId.localeCompare(b.medicineId));
 
-    const seqNumber = (countRows[0]?.total ?? 0) + 1;
-    const spNumber = `SP-${currentYear}-${String(seqNumber).padStart(4, '0')}`;
+    const requestHash = idempotencyKey
+      ? createHash('sha256')
+          .update(
+            JSON.stringify({
+              pharmacistId: pharmacist.id,
+              supplierId: dto.supplierId,
+              notes: normalizedNotes,
+              items: sortedItemsForHash,
+            }),
+          )
+          .digest('hex')
+      : null;
 
-    // 5. Simpan SP dan item di dalam transaksi database
-    const createdPoId = await this.db.transaction(async (tx) => {
+    const currentYear = jakartaYear();
+    const creationResult = await this.db.transaction(async (tx) => {
+      if (idempotencyKey) {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${'purchase-order-idempotency:' + idempotencyKey}, 0))`,
+        );
+        const [existingPo] = await tx
+          .select()
+          .from(purchaseOrders)
+          .where(eq(purchaseOrders.idempotencyKey, idempotencyKey))
+          .limit(1);
+
+        if (existingPo) {
+          if (existingPo.requestHash !== requestHash) {
+            throw new ConflictException(
+              'Penerbitan Surat Pesanan ditolak karena kunci idempotensi telah dipakai untuk rincian pesanan atau apoteker yang berbeda. Periksa arsip Surat Pesanan lalu buat draf baru bila diperlukan.',
+            );
+          }
+          return {
+            poId: existingPo.id,
+            needsEmailReconcile: existingPo.status === 'ISSUED',
+          };
+        }
+      }
+
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'purchase-order-number:' + currentYear}, 0))`);
+      const [sequence] = await tx.select({
+        next: sql<string>`(coalesce(max(substring(${purchaseOrders.spNumber} from '^SP-[0-9]{4}-([0-9]+)$')::bigint), 0) + 1)::text`,
+      }).from(purchaseOrders).where(sql`${purchaseOrders.spNumber} like ${'SP-' + currentYear + '-%'}`);
+      const spNumber = `SP-${currentYear}-${String(sequence.next).padStart(4, '0')}`;
       const [insertedPo] = await tx
         .insert(purchaseOrders)
         .values({
           spNumber,
+          idempotencyKey,
+          requestHash,
           supplierId: dto.supplierId,
           pharmacistId: pharmacist.id,
           pharmacistSipaSnapshot: trimmedSipa,
           status: 'ISSUED',
-          notes: dto.notes?.trim() || null,
+          notes: normalizedNotes,
         })
         .returning();
 
@@ -127,64 +180,62 @@ export class PurchaseOrdersService {
           purchaseOrderId: insertedPo.id,
           medicineId: item.medicineId,
           orderedBaseQty: item.orderedBaseQty,
-          estimatedUnitCost: item.estimatedUnitCost || null,
+          estimatedUnitCost: item.estimatedUnitCost?.trim() || null,
         });
       }
 
-      return insertedPo.id;
+      return {
+        poId: insertedPo.id,
+        needsEmailReconcile: true,
+      };
     });
 
-    // 6. Ambil data lengkap PO untuk pengiriman email
-    const poDetails = await this.findOnePurchaseOrder(createdPoId);
-
-    // 7. Kirim email SP-el resmi ke supplier PBF
-    try {
-      const emailPayload: PurchaseOrderEmailPayload = {
-        id: poDetails.id,
-        spNumber: poDetails.spNumber,
-        supplierId: poDetails.supplierId,
-        supplierName: poDetails.supplierName,
-        supplierEmail: poDetails.supplierEmail,
-        supplierAddress: poDetails.supplierAddress,
-        supplierPhone: poDetails.supplierPhone,
-        pharmacistId: poDetails.pharmacistId,
-        pharmacistName: poDetails.pharmacistName,
-        pharmacistSipaSnapshot: poDetails.pharmacistSipaSnapshot,
-        status: poDetails.status,
-        notes: poDetails.notes,
-        createdAt: poDetails.createdAt,
-        items: poDetails.items.map((it) => ({
-          medicineId: it.medicineId,
-          medicineName: it.medicineName,
-          medicineSku: it.medicineSku,
-          activeIngredient: it.activeIngredient,
-          baseUnit: it.baseUnit,
-          orderedBaseQty: it.orderedBaseQty,
-          estimatedUnitCost: it.estimatedUnitCost,
-        })),
-      };
-
-      await this.mailService.sendPurchaseOrderEmail(emailPayload);
-
-      // Pembaruan status SP menjadi SENT_EMAIL
-      await this.db
-        .update(purchaseOrders)
-        .set({
-          status: 'SENT_EMAIL',
-          emailSentAt: new Date(),
-        })
-        .where(eq(purchaseOrders.id, createdPoId));
-
-      poDetails.status = 'SENT_EMAIL';
-      poDetails.emailSentAt = new Date().toISOString();
-    } catch (err) {
-      this.logger.error(
-        `Surat pesanan ${spNumber} tersimpan di basis data tetapi pengiriman email ke ${supplier.email} mengalami kendala: ${(err as Error).message}`,
-      );
-      // Status tetap ISSUED jika SMTP mengalami galat
+    if (creationResult.needsEmailReconcile) {
+      return this.resendPurchaseOrder(creationResult.poId);
     }
 
-    return poDetails;
+    return this.findOnePurchaseOrder(creationResult.poId);
+  }
+
+  async resendPurchaseOrder(id: string): Promise<PurchaseOrderDetailDto> {
+    this.assertPurchaseOrderId(id);
+    return this.db.transaction(async (tx) => {
+      // Serialize retries across workers while preserving one immutable purchase order.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'purchase-order-email:' + id}, 0))`);
+      const [locked] = await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, id)).for('update');
+      if (!locked) {
+        throw new NotFoundException('Pengiriman SP gagal. Surat pesanan tidak ditemukan. Pilih SP dari arsip pengadaan.');
+      }
+      const details = await this.findOnePurchaseOrder(id, tx);
+      if (locked.status !== 'ISSUED') return details;
+      const payload: PurchaseOrderEmailPayload = {
+        ...details,
+        items: details.items.map((item) => ({
+          medicineId: item.medicineId,
+          medicineName: item.medicineName,
+          medicineSku: item.medicineSku,
+          activeIngredient: item.activeIngredient,
+          baseUnit: item.baseUnit,
+          orderedBaseQty: item.orderedBaseQty,
+          estimatedUnitCost: item.estimatedUnitCost,
+        })),
+      };
+      try {
+        await this.mailService.sendPurchaseOrderEmail(payload);
+        const sentAt = new Date();
+        await tx.update(purchaseOrders).set({ status: 'SENT_EMAIL', emailSentAt: sentAt }).where(eq(purchaseOrders.id, id));
+        return { ...details, status: 'SENT_EMAIL', emailSentAt: sentAt.toISOString() };
+      } catch (error) {
+        this.logger.error(`SP ${details.spNumber} tetap berstatus ISSUED. Pengiriman SMTP gagal: ${error instanceof Error ? error.message : 'galat SMTP'}`);
+        return details;
+      }
+    });
+  }
+
+  private assertPurchaseOrderId(id: string): void {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      throw new NotFoundException('SP tidak ditemukan. ID surat pesanan tidak sah. Pilih SP dari arsip pengadaan.');
+    }
   }
 
   /**
@@ -264,8 +315,12 @@ export class PurchaseOrdersService {
   /**
    * Mengambil rincian satu Surat Pesanan Elektronik berdasarkan ID.
    */
-  async findOnePurchaseOrder(id: string): Promise<PurchaseOrderDetailDto> {
-    const poRows = await this.db
+  async findOnePurchaseOrder(
+    id: string,
+    executor: DrizzleDB | Parameters<Parameters<DrizzleDB['transaction']>[0]>[0] = this.db,
+  ): Promise<PurchaseOrderDetailDto> {
+    this.assertPurchaseOrderId(id);
+    const poRows = await executor
       .select({
         po: purchaseOrders,
         supplierName: suppliers.name,
@@ -288,7 +343,7 @@ export class PurchaseOrdersService {
 
     const row = poRows[0];
 
-    const items = await this.db
+    const items = await executor
       .select({
         item: purchaseOrderItems,
         medicineName: medicines.name,

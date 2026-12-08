@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -13,6 +13,13 @@ export class CategoriesController {
   @Get()
   async findAll(): Promise<CategoryItemDto[]> {
     return this.categoriesService.findAll();
+  }
+
+  @Patch(':id')
+  @UseGuards(RolesGuard)
+  @Roles('OWNER', 'PHARMACIST')
+  async update(@Param('id') id: string, @Body() dto: CreateCategoryDto): Promise<CategoryItemDto> {
+    return this.categoriesService.update(id, dto);
   }
 
   @Post()

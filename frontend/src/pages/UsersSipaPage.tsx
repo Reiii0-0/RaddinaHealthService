@@ -1,19 +1,52 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Lock,
   RefreshCw,
   ShieldCheck,
   UserCog,
-  Users,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AuthUserDto, UserRole } from '@shared/api-contracts';
 import { usersApi } from '@/lib/api-client';
-import { computeDaysUntilExpiry, formatDateId } from '@/lib/formatters';
+import { formatDateId } from '@/lib/formatters';
 import { applyWorstCaseUsers, useWorstCaseMode } from '@/lib/worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
+import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+
+function getJakartaTodayIso(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function computeJakartaDaysRemaining(dateInput: string | null | undefined): number | null {
+  if (!dateInput) return null;
+  const isoPart = dateInput.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoPart);
+  if (!match) return null;
+  const [ty, tm, td] = getJakartaTodayIso().split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
+function roleLabel(role: UserRole): string {
+  switch (role) {
+    case 'OWNER':
+      return 'Pemilik';
+    case 'PHARMACIST':
+      return 'Apoteker';
+    case 'CASHIER':
+    default:
+      return 'Kasir';
+  }
+}
 
 export function UsersSipaPage() {
   const currentUser = useAuthStore((s) => s.user);
@@ -22,23 +55,33 @@ export function UsersSipaPage() {
 
   const [users, setUsers] = useState<AuthUserDto[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
-  // Laci Ubah Peran Sesuai DESIGN.md Section 8.7
   const [selectedUser, setSelectedUser] = useState<AuthUserDto | null>(null);
   const [editRole, setEditRole] = useState<UserRole>('CASHIER');
   const [editNoSipa, setEditNoSipa] = useState<string>('');
   const [editSipaExpiry, setEditSipaExpiry] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [updatedRowFeedback, setUpdatedRowFeedback] = useState<{
+    userId: string;
+    message: string;
+  } | null>(null);
 
   const isOwner = currentUser?.role === 'OWNER';
+  const jakartaTodayIso = getJakartaTodayIso();
 
   const fetchUsers = async () => {
+    if (!isOwner) return;
+    setLoadError('');
     setIsLoading(true);
     try {
       const data = await usersApi.list();
       setUsers(applyWorstCaseUsers(data));
     } catch {
-      toast.error('Tidak dapat terhubung ke server. Periksa koneksi lalu muat ulang.');
+      setLoadError(
+        'Daftar staf gagal dimuat karena server tidak dapat dihubungi. Segarkan pengguna untuk mencoba lagi.',
+      );
     } finally {
       setIsLoading(false);
     }
@@ -46,33 +89,44 @@ export function UsersSipaPage() {
 
   useEffect(() => {
     fetchUsers();
-  }, [isWorstCase]);
+  }, [isWorstCase, isOwner]);
 
   const handleOpenEditDrawer = (targetUser: AuthUserDto) => {
+    if (isWorstCase) {
+      toast.info('Pratinjau data ekstrem tidak dapat mengubah peran staf.');
+      return;
+    }
     if (!isOwner) {
       toast.error('Peran Anda tidak memiliki akses untuk mengubah peran staf.');
       return;
     }
+    setFormError('');
     setSelectedUser(targetUser);
     setEditRole(targetUser.role);
     setEditNoSipa(targetUser.noSipa || '');
     setEditSipaExpiry(
-      targetUser.sipaExpiryDate
-        ? targetUser.sipaExpiryDate.slice(0, 10)
-        : '',
+      targetUser.sipaExpiryDate ? targetUser.sipaExpiryDate.slice(0, 10) : '',
     );
   };
 
   const handleCloseEditDrawer = () => {
-    setSelectedUser(null);
+    if (!isSaving) {
+      setSelectedUser(null);
+      setFormError('');
+    }
   };
 
   const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedUser) return;
+    if (!selectedUser || isWorstCase || isSaving) return;
+    setFormError('');
 
     if (editRole === 'PHARMACIST' && !editNoSipa.trim()) {
-      toast.error('Nomor SIPA wajib diisi untuk peran Apoteker.');
+      setFormError('Nomor SIPA wajib diisi untuk peran Apoteker.');
+      return;
+    }
+    if (editRole === 'PHARMACIST' && !editSipaExpiry) {
+      setFormError('Tanggal berakhir SIPA wajib diisi untuk peran Apoteker.');
       return;
     }
 
@@ -86,6 +140,15 @@ export function UsersSipaPage() {
       };
 
       const updated = await usersApi.updateRoleSipa(selectedUser.id, payload);
+      const summaryText =
+        updated.role === 'PHARMACIST'
+          ? `Peran diperbarui menjadi Apoteker (SIPA ${updated.noSipa || 'belum diisi'}, berlaku s/d ${updated.sipaExpiryDate ? formatDateId(updated.sipaExpiryDate) : 'belum diatur'}).`
+          : `Peran diperbarui menjadi ${roleLabel(updated.role)}.`;
+
+      setUpdatedRowFeedback({
+        userId: updated.id,
+        message: summaryText,
+      });
       toast.success(`Peran ${updated.fullName} berhasil diperbarui.`);
 
       if (currentUser && currentUser.id === updated.id) {
@@ -94,8 +157,12 @@ export function UsersSipaPage() {
 
       handleCloseEditDrawer();
       await fetchUsers();
-    } catch (err: any) {
-      toast.error(err.message || 'Gagal memperbarui peran pengguna.');
+    } catch (err: unknown) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memperbarui peran pengguna. Periksa koneksi lalu coba lagi.',
+      );
     } finally {
       setIsSaving(false);
     }
@@ -107,9 +174,7 @@ export function UsersSipaPage() {
         <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-cream text-warn-ink">
           <Lock className="h-6 w-6" />
         </div>
-        <h2 className="text-base font-semibold text-ink">
-          Akses khusus Pemilik Apotek
-        </h2>
+        <h2 className="text-base font-semibold text-ink">Akses khusus Pemilik Apotek</h2>
         <p className="mt-1 max-w-md text-xs text-ink-muted">
           Peran Anda ({currentUser?.role}) tidak memiliki izin mengakses modul manajemen pengguna dan SIPA. Hubungi pemilik sarana bila perlu.
         </p>
@@ -117,16 +182,55 @@ export function UsersSipaPage() {
     );
   }
 
+  // Ringkasan perubahan pra-simpan di modal
+  const changeSummaryItems: string[] = [];
+  if (selectedUser) {
+    if (selectedUser.role !== editRole) {
+      changeSummaryItems.push(
+        `Peran: ${roleLabel(selectedUser.role)} menjadi ${roleLabel(editRole)}`,
+      );
+    }
+    const prevSipa = selectedUser.noSipa || '';
+    const nextSipa = editRole === 'PHARMACIST' ? editNoSipa.trim() : '';
+    if (prevSipa !== nextSipa) {
+      changeSummaryItems.push(
+        `Nomor SIPA: ${prevSipa || 'kosong'} menjadi ${nextSipa || 'tidak berlaku'}`,
+      );
+    }
+    const prevExpiry = selectedUser.sipaExpiryDate
+      ? selectedUser.sipaExpiryDate.slice(0, 10)
+      : '';
+    const nextExpiry = editRole === 'PHARMACIST' ? editSipaExpiry : '';
+    if (prevExpiry !== nextExpiry) {
+      changeSummaryItems.push(
+        `Masa berlaku SIPA: ${prevExpiry ? formatDateId(prevExpiry) : 'kosong'} menjadi ${nextExpiry ? formatDateId(nextExpiry) : 'tidak berlaku'}`,
+      );
+    }
+  }
+
+  const pendingSipaDays =
+    editRole === 'PHARMACIST' ? computeJakartaDaysRemaining(editSipaExpiry) : null;
+
   return (
     <div className="space-y-6">
-      {/* Kepala Halaman */}
+      {loadError && (
+        <p
+          role="alert"
+          className="rounded-control border border-danger bg-danger-soft p-3 text-sm text-danger-ink"
+        >
+          {loadError}
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">
-            Pengguna
-          </h1>
-          <p className="mt-1 text-sm text-ink-muted">
-            Tata kelola staf apotek, hak akses peran, dan verifikasi masa berlaku izin SIPA
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">Pengguna &amp; SIPA</h1>
+          <p className="mt-1 text-sm text-ink-soft">
+            Tata kelola peran staf dan verifikasi masa berlaku SIPA berbasis tanggal bisnis WIB (
+            <span className="tabular-nums font-medium text-ink">
+              {formatDateId(jakartaTodayIso)}
+            </span>
+            )
           </p>
         </div>
 
@@ -134,24 +238,24 @@ export function UsersSipaPage() {
           type="button"
           onClick={fetchUsers}
           disabled={isLoading}
-          className="flex h-10 items-center gap-2 rounded-control border border-line-input bg-surface px-4 text-xs font-semibold text-ink hover:bg-hover active:bg-selected disabled:opacity-50"
+          className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line-input bg-surface px-4 text-xs font-semibold text-ink hover:bg-hover active:bg-selected disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin text-action' : ''}`} />
           <span>Segarkan pengguna</span>
         </button>
       </div>
 
-      {/* Tabel Pengguna Sesuai DESIGN.md Section 8.7 */}
-      <div className="rounded-panel border border-line bg-surface overflow-hidden shadow-2xs">
+      {/* Tabel Pengguna */}
+      <div className="overflow-hidden rounded-panel border border-line bg-surface">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-line bg-surface text-ink-muted">
-              <tr className="h-10 text-[11px] font-semibold">
-                <th className="px-4 py-2">Nama staf</th>
-                <th className="px-3 py-2 font-mono">Email</th>
-                <th className="px-3 py-2">Peran</th>
-                <th className="px-3 py-2">Izin SIPA kefarmasian</th>
-                <th className="px-4 py-2 text-right">Aksi</th>
+          <table className="w-full min-w-[780px] text-left text-xs">
+            <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
+              <tr className="h-10 text-xs font-semibold">
+                <th scope="col" className="px-4 py-2">Nama staf</th>
+                <th scope="col" className="px-3 py-2">Email</th>
+                <th scope="col" className="px-3 py-2">Peran</th>
+                <th scope="col" className="px-3 py-2">Izin SIPA (WIB)</th>
+                <th scope="col" className="px-4 py-2 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-ink">
@@ -172,87 +276,96 @@ export function UsersSipaPage() {
                 </tr>
               ) : (
                 users.map((u) => {
-                  const daysLeft = u.sipaExpiryDate
-                    ? computeDaysUntilExpiry(u.sipaExpiryDate)
-                    : null;
+                  const jakartaDays = computeJakartaDaysRemaining(u.sipaExpiryDate);
+                  const isJakartaActive =
+                    u.role === 'PHARMACIST' &&
+                    Boolean(u.isSipaActive) &&
+                    (jakartaDays === null || jakartaDays > 0);
+                  const rowFeedback =
+                    updatedRowFeedback?.userId === u.id ? updatedRowFeedback.message : null;
 
                   return (
-                    <tr key={u.id} className="h-14 hover:bg-hover transition-colors">
-                      <td className="px-4 py-2.5">
-                        <div className="flex items-center gap-2.5">
-                          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sage font-mono text-xs font-bold text-ink">
+                    <tr
+                      key={u.id}
+                      className={`transition-colors ${
+                        rowFeedback ? 'bg-selected/60' : 'hover:bg-hover'
+                      }`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-start gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sunken font-mono text-xs font-bold text-ink">
                             {u.fullName.slice(0, 2).toUpperCase()}
                           </div>
                           <div>
-                            <div className="font-semibold text-ink text-sm">
-                              {u.fullName}
-                            </div>
-                            <div className="text-[11px] text-ink-muted">
+                            <div className="text-sm font-semibold text-ink">{u.fullName}</div>
+                            <div className="tabular-nums text-xs text-ink-muted">
                               Bergabung {formatDateId(u.createdAt)}
                             </div>
+                            {rowFeedback && (
+                              <p
+                                role="status"
+                                className="mt-1.5 inline-flex items-start gap-1.5 rounded-control border border-line-input bg-selected px-2.5 py-1 text-xs font-medium text-ink"
+                              >
+                                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-action" />
+                                <span>{rowFeedback}</span>
+                              </p>
+                            )}
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-3 py-2.5 font-mono text-ink-soft">
-                        {u.email}
+                      <td className="px-3 py-3 font-mono text-ink-soft">{u.email}</td>
+
+                      <td className="px-3 py-3">
+                        <StatusBadge kind="role" role={u.role} compact />
                       </td>
 
-                      <td className="px-3 py-2.5">
-                        {u.role === 'OWNER' ? (
-                          <span className="inline-flex items-center rounded-full bg-ink px-2.5 py-0.5 text-xs font-semibold text-white">
-                            Pemilik
-                          </span>
-                        ) : u.role === 'PHARMACIST' ? (
-                          <span className="inline-flex items-center rounded-full bg-mint px-2.5 py-0.5 text-xs font-semibold text-ink border border-line-input">
-                            Apoteker
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-full bg-sand px-2.5 py-0.5 text-xs font-semibold text-ink border border-line-input">
-                            Kasir
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-3">
                         {u.role === 'PHARMACIST' ? (
-                          <div className="space-y-0.5">
+                          <div className="space-y-1">
                             <div className="font-mono text-xs font-semibold text-ink">
                               {u.noSipa || 'Belum diisi'}
                             </div>
-                            <div className="flex items-center gap-2">
-                              {u.isSipaActive ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-action">
-                                  <ShieldCheck className="h-3.5 w-3.5" />
-                                  <span>Aktif ({daysLeft !== null ? `${daysLeft} hr` : 'sah'})</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {isJakartaActive ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-action">
+                                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span className="tabular-nums">
+                                    Aktif (
+                                    {jakartaDays !== null
+                                      ? jakartaDays === 0
+                                        ? 'berakhir hari ini'
+                                        : `sisa ${jakartaDays} hr`
+                                      : 'sah'}
+                                    )
+                                  </span>
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2 py-0.5 text-[10px] font-semibold text-danger-ink border border-danger-ink/30">
-                                  Kedaluwarsa
+                                <span className="inline-flex items-center rounded-full border border-danger bg-danger-soft px-2 py-0.5 text-[11px] font-semibold text-danger-ink">
+                                  {u.sipaExpiryDate ? 'Kedaluwarsa' : 'Belum terdaftar'}
                                 </span>
                               )}
                               {u.sipaExpiryDate && (
-                                <span className="font-mono text-[11px] text-ink-muted">
+                                <span className="tabular-nums text-xs text-ink-muted">
                                   s/d {formatDateId(u.sipaExpiryDate)}
                                 </span>
                               )}
                             </div>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-ink-muted italic">
-                            Tidak memerlukan SIPA
-                          </span>
+                          <span className="text-xs text-ink-muted">Tidak memerlukan SIPA</span>
                         )}
                       </td>
 
-                      <td className="px-4 py-2.5 text-right">
+                      <td className="px-4 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => handleOpenEditDrawer(u)}
-                          className="inline-flex items-center gap-1 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover active:bg-selected"
+                          disabled={isWorstCase}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover active:bg-selected disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <UserCog className="h-3.5 w-3.5 text-action" />
-                          <span>Ubah peran</span>
+                          <span>Ubah peran &amp; SIPA</span>
                         </button>
                       </td>
                     </tr>
@@ -264,22 +377,22 @@ export function UsersSipaPage() {
         </div>
       </div>
 
-      {/* Laci Ubah Peran (480px Dari Kanan) Sesuai DESIGN.md Section 8.7 */}
+      {/* Modal Ubah Peran & SIPA dengan Ringkasan Perubahan Pra-Simpan */}
       {selectedUser && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-ink/40 backdrop-blur-2xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="user-drawer-title"
+        <AccessibleDialog
+          open={Boolean(selectedUser)}
+          onClose={handleCloseEditDrawer}
+          closeDisabled={isSaving}
+          labelledBy="user-drawer-title"
+          className="w-full max-w-[500px] rounded-panel bg-surface p-0 text-ink"
         >
-          <div className="flex h-full w-full max-w-[480px] flex-col border-l border-line bg-surface shadow-float">
-            {/* Kepala Laci */}
+          <div className="flex max-h-[90vh] w-full flex-col bg-surface">
             <div className="flex items-center justify-between border-b border-line px-6 py-4">
               <div>
                 <h2 id="user-drawer-title" className="text-base font-semibold text-ink">
-                  Ubah peran staf
+                  Ubah peran &amp; SIPA staf
                 </h2>
-                <p className="font-mono text-xs text-ink-muted">
+                <p className="mt-0.5 font-mono text-xs text-ink-muted">
                   {selectedUser.fullName} ({selectedUser.email})
                 </p>
               </div>
@@ -287,95 +400,81 @@ export function UsersSipaPage() {
                 type="button"
                 onClick={handleCloseEditDrawer}
                 className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
-                aria-label="Tutup laci ubah peran"
+                aria-label="Tutup dialog ubah peran"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Formulir Laci */}
-            <form onSubmit={handleSaveRole} className="flex flex-1 flex-col justify-between overflow-y-auto p-6 space-y-6 text-xs text-ink">
+            <form
+              onSubmit={handleSaveRole}
+              className="flex flex-1 flex-col justify-between space-y-5 overflow-y-auto p-6 text-xs text-ink"
+            >
               <div className="space-y-5">
-                {/* Pilihan Radio Peran Sederhana Sesuai DESIGN.md Section 8.7 */}
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-ink-soft mb-2">
+                {formError && (
+                  <p
+                    role="alert"
+                    className="rounded-control border border-danger bg-danger-soft p-3 text-xs text-danger-ink"
+                  >
+                    {formError}
+                  </p>
+                )}
+
+                <fieldset className="space-y-2">
+                  <legend className="mb-2 text-sm font-semibold text-ink">
                     Pilih peran pengguna
-                  </label>
-                  <div className="space-y-2">
-                    <label className={`flex items-start gap-3 rounded-control border p-3 cursor-pointer transition-colors ${
-                      editRole === 'CASHIER'
-                        ? 'border-action bg-selected'
-                        : 'border-line bg-surface hover:bg-hover'
-                    }`}>
+                  </legend>
+                  {(
+                    [
+                      {
+                        value: 'CASHIER' as const,
+                        title: 'Kasir Operasional',
+                        desc: 'Akses modul penjualan POS kasir dan pencarian obat FEFO',
+                      },
+                      {
+                        value: 'PHARMACIST' as const,
+                        title: 'Apoteker Penanggung Jawab (APJ)',
+                        desc: 'Otoritas verifikasi faktur PBF, buku defekta, dan penerbitan SP-el resmi',
+                      },
+                      {
+                        value: 'OWNER' as const,
+                        title: 'Pemilik Apotek',
+                        desc: 'Akses penuh seluruh modul, analitik pendapatan, dan manajemen staf',
+                      },
+                    ]
+                  ).map((option) => (
+                    <label
+                      key={option.value}
+                      className={`flex cursor-pointer items-start gap-3 rounded-control border p-3 transition-colors ${
+                        editRole === option.value
+                          ? 'border-action bg-selected'
+                          : 'border-line bg-surface hover:bg-hover'
+                      }`}
+                    >
                       <input
                         type="radio"
                         name="user-role"
-                        value="CASHIER"
-                        checked={editRole === 'CASHIER'}
-                        onChange={() => setEditRole('CASHIER')}
-                        className="mt-0.5 text-action focus:ring-mint"
+                        value={option.value}
+                        checked={editRole === option.value}
+                        onChange={() => setEditRole(option.value)}
+                        className="mt-0.5"
                       />
                       <div>
-                        <div className="font-semibold text-ink">Kasir Operasional</div>
-                        <div className="text-[11px] text-ink-muted">
-                          Akses cepat modul penjualan POS kasir dan pencarian obat FEFO atomik
-                        </div>
+                        <div className="font-semibold text-ink">{option.title}</div>
+                        <div className="mt-0.5 text-xs text-ink-soft">{option.desc}</div>
                       </div>
                     </label>
+                  ))}
+                </fieldset>
 
-                    <label className={`flex items-start gap-3 rounded-control border p-3 cursor-pointer transition-colors ${
-                      editRole === 'PHARMACIST'
-                        ? 'border-action bg-selected'
-                        : 'border-line bg-surface hover:bg-hover'
-                    }`}>
-                      <input
-                        type="radio"
-                        name="user-role"
-                        value="PHARMACIST"
-                        checked={editRole === 'PHARMACIST'}
-                        onChange={() => setEditRole('PHARMACIST')}
-                        className="mt-0.5 text-action focus:ring-mint"
-                      />
-                      <div>
-                        <div className="font-semibold text-ink">Apoteker Penanggung Jawab (APJ)</div>
-                        <div className="text-[11px] text-ink-muted">
-                          Otoritas verifikasi faktur PBF, buku defekta, dan penerbitan SP-el resmi
-                        </div>
-                      </div>
-                    </label>
-
-                    <label className={`flex items-start gap-3 rounded-control border p-3 cursor-pointer transition-colors ${
-                      editRole === 'OWNER'
-                        ? 'border-action bg-selected'
-                        : 'border-line bg-surface hover:bg-hover'
-                    }`}>
-                      <input
-                        type="radio"
-                        name="user-role"
-                        value="OWNER"
-                        checked={editRole === 'OWNER'}
-                        onChange={() => setEditRole('OWNER')}
-                        className="mt-0.5 text-action focus:ring-mint"
-                      />
-                      <div>
-                        <div className="font-semibold text-ink">Pemilik Apotek</div>
-                        <div className="text-[11px] text-ink-muted">
-                          Akses penuh seluruh modul, analitik pendapatan, dan manajemen staf apotek
-                        </div>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Field Khusus Apoteker: Nomor SIPA & Tanggal Berakhir Sesuai DESIGN.md Section 8.7 */}
                 {editRole === 'PHARMACIST' && (
-                  <div className="space-y-4 rounded-panel border border-line-input/50 bg-sunken p-4">
+                  <div className="space-y-4 rounded-panel border border-line bg-sunken p-4">
                     <div>
-                      <div className="font-semibold text-ink">
+                      <div className="text-sm font-semibold text-ink">
                         Informasi SIPA kefarmasian
                       </div>
-                      <p className="text-[11px] text-ink-muted mt-0.5">
-                        Apoteker tanpa SIPA aktif tidak dapat menerbitkan Surat Pesanan Elektronik (SP-el).
+                      <p className="mt-0.5 text-xs text-ink-soft">
+                        Apoteker tanpa SIPA aktif (berdasarkan tanggal WIB {formatDateId(jakartaTodayIso)}) tidak dapat menerbitkan Surat Pesanan Elektronik (SP-el).
                       </p>
                     </div>
 
@@ -386,7 +485,7 @@ export function UsersSipaPage() {
                       <input
                         id="edit-no-sipa"
                         type="text"
-                        required={editRole === 'PHARMACIST'}
+                        required
                         value={editNoSipa}
                         onChange={(e) => setEditNoSipa(e.target.value)}
                         placeholder="Contoh: 19940815/SIPA_35.78/2023/2011"
@@ -395,42 +494,73 @@ export function UsersSipaPage() {
                     </div>
 
                     <div>
-                      <label htmlFor="edit-sipa-expiry" className="block text-xs font-medium text-ink">
-                        Tanggal berakhir SIPA
+                      <label
+                        htmlFor="edit-sipa-expiry"
+                        className="block text-xs font-medium text-ink"
+                      >
+                        Tanggal berakhir SIPA (WIB)
                       </label>
                       <input
                         id="edit-sipa-expiry"
                         type="date"
-                        required={editRole === 'PHARMACIST'}
+                        required
                         value={editSipaExpiry}
                         onChange={(e) => setEditSipaExpiry(e.target.value)}
-                        className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 font-mono text-xs text-ink focus:border-action focus:outline-none"
+                        className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 tabular-nums text-xs text-ink focus:border-action focus:outline-none"
                       />
+                      {pendingSipaDays !== null && (
+                        <p
+                          className={`mt-1 text-xs font-medium ${
+                            pendingSipaDays <= 0 ? 'text-danger-ink' : 'text-ink-soft'
+                          }`}
+                        >
+                          {pendingSipaDays < 0
+                            ? `Tanggal ini sudah lewat ${Math.abs(pendingSipaDays)} hari dari hari ini (WIB). Penerbitan SP-el akan terblokir.`
+                            : pendingSipaDays === 0
+                              ? 'Tanggal berakhir sama dengan hari ini (WIB). Sesuai kebijakan guard SIPA, tanggal harus lebih besar dari hari ini agar dapat menerbitkan SP-el.'
+                              : `Sisa masa berlaku ${pendingSipaDays} hari dari tanggal bisnis WIB.`}
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
+
+                {/* Ringkasan Perubahan Pra-Simpan */}
+                <div className="rounded-control border border-line bg-canvas p-3.5">
+                  <p className="text-xs font-semibold text-ink">Ringkasan perubahan sebelum simpan</p>
+                  {changeSummaryItems.length === 0 ? (
+                    <p className="mt-1 text-xs text-ink-muted">
+                      Belum ada perubahan dibandingkan data saat ini.
+                    </p>
+                  ) : (
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-ink-soft">
+                      {changeSummaryItems.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
 
-              {/* Tombol Aksi Menempel di Dasar Laci */}
               <div className="flex items-center justify-end gap-3 border-t border-line pt-4">
                 <button
                   type="button"
                   onClick={handleCloseEditDrawer}
-                  className="flex h-10 items-center justify-center rounded-control border border-line-input bg-surface px-4 text-xs font-semibold text-ink hover:bg-hover active:bg-selected"
+                  className="inline-flex min-h-10 items-center justify-center rounded-control border border-line-input bg-surface px-4 text-xs font-semibold text-ink hover:bg-hover active:bg-selected"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
-                  className="flex h-10 items-center justify-center rounded-control bg-action px-5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-action-hover active:bg-action-press disabled:opacity-50"
+                  disabled={isSaving || isWorstCase}
+                  className="inline-flex min-h-10 items-center justify-center rounded-control bg-action px-5 text-xs font-semibold text-nav-ink transition-colors hover:bg-action-hover active:bg-action-press disabled:opacity-50"
                 >
                   {isSaving ? 'Menyimpan...' : 'Simpan perubahan'}
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </AccessibleDialog>
       )}
     </div>
   );

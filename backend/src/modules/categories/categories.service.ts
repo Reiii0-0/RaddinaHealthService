@@ -3,8 +3,9 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
-import { asc, ilike } from 'drizzle-orm';
+import { and, asc, eq, ilike, ne } from 'drizzle-orm';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import { categories } from '../../db/schema';
 import { CreateCategoryDto } from './dto/create-category.dto';
@@ -32,6 +33,21 @@ export class CategoriesService {
       description: row.description ?? null,
       createdAt: row.createdAt.toISOString(),
     }));
+  }
+
+  async update(id: string, dto: CreateCategoryDto): Promise<CategoryItemDto> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      throw new NotFoundException('Pembaruan kategori gagal. ID kategori tidak sah. Pilih kategori dari daftar.');
+    }
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('Pembaruan kategori gagal. Nama hanya berisi spasi. Isi nama kategori.');
+    const [duplicate] = await this.db.select({ id: categories.id }).from(categories)
+      .where(and(ilike(categories.name, name), ne(categories.id, id))).limit(1);
+    if (duplicate) throw new ConflictException('Pembaruan kategori gagal. Nama telah dipakai kategori lain. Gunakan nama berbeda.');
+    const [row] = await this.db.update(categories).set({ name, description: dto.description?.trim() || null })
+      .where(eq(categories.id, id)).returning();
+    if (!row) throw new NotFoundException('Pembaruan kategori gagal. Kategori tidak ditemukan. Segarkan daftar kategori.');
+    return { id: row.id, name: row.name, description: row.description, createdAt: row.createdAt.toISOString() };
   }
 
   async create(dto: CreateCategoryDto): Promise<CategoryItemDto> {

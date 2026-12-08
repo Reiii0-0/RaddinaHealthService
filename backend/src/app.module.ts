@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ConfigModule } from '@nestjs/config';
 import { DatabaseModule } from './db';
 import { AuthModule } from './modules/auth/auth.module';
@@ -12,10 +14,15 @@ import { SalesModule } from './modules/sales/sales.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
 import { MailModule } from './modules/mail/mail.module';
+import { HealthController } from './health.controller';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ThrottlerModule.forRoot({
+      skipIf: () => process.env.NODE_ENV === 'test',
+      throttlers: [{ ttl: 60000, limit: 300 }],
+    }),
     DatabaseModule,
     AuthModule,
     UsersModule,
@@ -29,6 +36,8 @@ import { MailModule } from './modules/mail/mail.module';
     ProcurementModule,
     MailModule,
   ],
+  controllers: [HealthController],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}
 

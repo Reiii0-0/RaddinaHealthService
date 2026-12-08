@@ -1,29 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Box,
-  Clock,
-  History,
-  Layers,
-  RefreshCw,
-  UploadCloud,
-  X,
-} from 'lucide-react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Box, Pill, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { inventoryApi, medicinesApi } from '@/lib/api-client';
-import {
-  computeDaysUntilExpiry,
-  formatDateId,
-  formatNumberId,
-  formatRupiah,
-} from '@/lib/formatters';
-import { StatusBadge } from '@/components/shared/StatusBadge';
-import { FileDropzone } from '@/components/shared/FileDropzone';
-import { Medicine3DViewer } from '@/components/shared/Medicine3DViewer';
 import type {
   BatchStockItemDto,
   MedicineSummaryDto,
   StockCardEntryDto,
 } from '@shared/api-contracts';
+import { inventoryApi, medicinesApi } from '@/lib/api-client';
+import {
+  formatDateId,
+  formatNumberId,
+  formatRupiah,
+} from '@/lib/formatters';
+import { useAuthStore } from '@/stores/auth.store';
+import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { FileDropzone } from '@/components/shared/FileDropzone';
+
+const Medicine3DViewer = lazy(() =>
+  import('@/components/shared/Medicine3DViewer').then((module) => ({
+    default: module.Medicine3DViewer,
+  })),
+);
 
 interface StockCardDrawerProps {
   medicine: MedicineSummaryDto | null;
@@ -34,12 +32,39 @@ interface StockCardDrawerProps {
 
 type DrawerTab = 'batches' | 'uom' | 'cards' | 'photo';
 
+function getJakartaDaysUntil(dateInput: string | null | undefined): number | undefined {
+  if (!dateInput) return undefined;
+  const isoPart = dateInput.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoPart);
+  if (!match) return undefined;
+  const todayIso = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
 export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
   medicine,
   isOpen,
   onClose,
   onImageUpdated,
 }) => {
+  const role = useAuthStore((state) => state.user?.role);
+  const canManage = role === 'OWNER' || role === 'PHARMACIST';
+  const requestGeneration = useRef(0);
+  const [batchError, setBatchError] = useState('');
+  const [cardsError, setCardsError] = useState('');
+  const [cardsPage, setCardsPage] = useState(1);
+  const [cardsHasMore, setCardsHasMore] = useState(false);
+  const [show3D, setShow3D] = useState(false);
+  const [webGlFailed, setWebGlFailed] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>('batches');
   const [batches, setBatches] = useState<BatchStockItemDto[]>([]);
   const [entries, setEntries] = useState<StockCardEntryDto[]>([]);
@@ -48,39 +73,77 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
   const [isUploading, setIsUploading] = useState(false);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setPrefersReducedMotion(mq.matches);
+    const handler = (event: MediaQueryListEvent) => setPrefersReducedMotion(event.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  useEffect(() => {
     if (isOpen && medicine) {
-      loadBatches(medicine.id);
-      loadStockCards(medicine.id);
+      requestGeneration.current++;
+      setActiveTab(canManage ? 'batches' : 'uom');
+      setShow3D(false);
+      setWebGlFailed(false);
+      setCardsPage(1);
+      if (canManage) {
+        loadBatches(medicine.id);
+        loadStockCards(medicine.id);
+      }
     } else {
+      requestGeneration.current++;
+      setShow3D(false);
       setBatches([]);
       setEntries([]);
     }
-  }, [isOpen, medicine]);
+  }, [isOpen, medicine?.id, canManage]);
 
   const loadBatches = async (medicineId: string) => {
+    const generation = requestGeneration.current;
+    setBatchError('');
     setIsLoadingBatches(true);
     try {
       const data = await inventoryApi.listBatches({ medicineId });
-      setBatches(data.items);
-    } catch {
-      // Abaikan bila backend gagal sejenak
+      if (generation === requestGeneration.current) setBatches(data.items);
+    } catch (error) {
+      if (generation === requestGeneration.current) {
+        setBatchError(
+          error instanceof Error
+            ? error.message
+            : 'Batch gagal dimuat. Periksa koneksi lalu coba lagi.',
+        );
+      }
     } finally {
-      setIsLoadingBatches(false);
+      if (generation === requestGeneration.current) setIsLoadingBatches(false);
     }
   };
 
-  const loadStockCards = async (medicineId: string) => {
+  const loadStockCards = async (medicineId: string, page = 1) => {
+    const generation = requestGeneration.current;
+    setCardsError('');
     setIsLoadingCards(true);
     try {
       const response = await inventoryApi.listStockCards({
         medicineId,
-        limit: 50,
+        page,
+        limit: 25,
       });
-      setEntries(response.items);
-    } catch {
-      // Abaikan bila backend gagal sejenak
+      if (generation !== requestGeneration.current) return;
+      setEntries((previous) => (page === 1 ? response.items : [...previous, ...response.items]));
+      setCardsPage(page);
+      setCardsHasMore(page < response.meta.totalPages);
+    } catch (error) {
+      if (generation === requestGeneration.current) {
+        setCardsError(
+          error instanceof Error
+            ? error.message
+            : 'Riwayat gagal dimuat. Periksa koneksi lalu coba lagi.',
+        );
+      }
     } finally {
-      setIsLoadingCards(false);
+      if (generation === requestGeneration.current) setIsLoadingCards(false);
     }
   };
 
@@ -89,13 +152,11 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
     setIsUploading(true);
     try {
       const result = await medicinesApi.uploadImage(medicine.id, file);
-      const imgPath = 'imagePath' in result ? result.imagePath : (result as any).imagePath;
+      const imgPath = result.imagePath;
       toast.success('Foto kemasan obat berhasil diunggah.');
       if (onImageUpdated && imgPath) {
         onImageUpdated(imgPath);
       }
-    } catch (err: any) {
-      toast.error(err.message || 'Ukuran berkas melebihi 5 MB atau format tidak didukung.');
     } finally {
       setIsUploading(false);
     }
@@ -103,88 +164,169 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
 
   if (!isOpen || !medicine) return null;
 
+  const nearestEdDays = getJakartaDaysUntil(medicine.earliestExpiryDate);
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-ink/40 backdrop-blur-2xs"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="stock-drawer-title"
+    <AccessibleDialog
+      open={isOpen}
+      onClose={onClose}
+      labelledBy="stock-drawer-title"
+      className="drawer w-full max-w-[520px]"
+      closeDisabled={isUploading}
     >
-      <div className="flex h-full w-full max-w-[480px] flex-col border-l border-line bg-surface shadow-float">
-        {/* Kepala Laci */}
-        <div className="flex items-center justify-between border-b border-line px-5 py-4">
-          <div>
-            <h2 id="stock-drawer-title" className="text-base font-semibold text-ink">
+      <div className="flex h-full w-full flex-col bg-surface text-ink">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+          <div className="min-w-0">
+            <h2 id="stock-drawer-title" className="break-words text-base font-semibold text-ink">
               {medicine.name}
             </h2>
-            <p className="font-mono text-xs text-ink-muted">
-              SKU: {medicine.sku} • {medicine.baseUnit}
+            <p className="mt-0.5 font-mono text-xs text-ink-muted">
+              SKU: {medicine.sku} · {medicine.baseUnit}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
             aria-label="Tutup laci rincian obat"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Panggung 3D Sediaan Setinggi 240px Sesuai DESIGN.md Section 8.3 & 10 */}
-        <div className="border-b border-line p-3 bg-canvas">
-          <Medicine3DViewer
-            name={medicine.name}
-            dosageForm={medicine.baseUnit}
-            activeIngredient={medicine.activeIngredient}
-            className="h-[220px] w-full"
-          />
+        {/* Ringkasan bentuk sediaan 2D (default) + inspeksi 3D atas permintaan pengguna */}
+        <div className="space-y-3 border-b border-line bg-sunken px-5 py-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-control border border-line bg-surface text-action">
+                <Pill className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-semibold text-ink">
+                  Sediaan 2D: {medicine.baseUnit}
+                </p>
+                <p className="text-xs text-ink-soft">
+                  Zat aktif: <span className="font-medium text-ink">{medicine.activeIngredient}</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <StatusBadge kind="drug" status={medicine.classification} compact />
+                  <StatusBadge kind="pareto" status={medicine.paretoClass} label={`Pareto ${medicine.paretoClass}`} compact />
+                  {nearestEdDays !== undefined && (
+                    <StatusBadge kind="batch" daysUntilExpiry={nearestEdDays} compact />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 text-right">
+              <p className="text-[11px] text-ink-muted">Stok aktif</p>
+              <p className="tabular-nums text-sm font-bold text-ink">
+                {formatNumberId(medicine.totalActiveStockBaseUnit)} {medicine.baseUnit}
+              </p>
+              <p className="tabular-nums text-[11px] text-ink-muted">
+                Min {formatNumberId(medicine.minStockBaseUnit)}
+              </p>
+            </div>
+          </div>
+
+          {prefersReducedMotion && (
+            <p className="text-xs text-ink-soft">
+              Mode gerak dikurangi aktif. Ringkasan 2D menjadi tampilan utama; inspeksi 3D tetap dapat dibuka tanpa rotasi otomatis.
+            </p>
+          )}
+
+          {webGlFailed && (
+            <p role="status" className="text-xs text-warn-ink">
+              WebGL tidak tersedia pada peramban ini. Ringkasan bentuk sediaan 2D di atas tetap dapat digunakan.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-expanded={show3D}
+              onClick={() => {
+                setWebGlFailed(false);
+                setShow3D((prev) => !prev);
+              }}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
+            >
+              <Box className="h-3.5 w-3.5 text-action" aria-hidden="true" />
+              <span>{show3D ? 'Tutup inspeksi bentuk 3D' : 'Muat inspeksi bentuk 3D'}</span>
+            </button>
+          </div>
+
+          {show3D && (
+            <Suspense
+              fallback={
+                <div className="flex min-h-48 items-center justify-center rounded-panel border border-line bg-surface text-xs text-ink-muted">
+                  Memuat inspeksi bentuk 3D...
+                </div>
+              }
+            >
+              <Medicine3DViewer
+                name={medicine.name}
+                dosageForm={medicine.baseUnit}
+                activeIngredient={medicine.activeIngredient}
+                onWebGlUnavailable={() => setWebGlFailed(true)}
+                className="w-full"
+              />
+            </Suspense>
+          )}
         </div>
 
-        {/* Tab Sesuai DESIGN.md 8.3: Batch (bawaan), Satuan dan harga, Riwayat singkat, Foto */}
-        <div className="flex border-b border-line px-4 bg-surface text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setActiveTab('batches')}
-            className={`flex items-center gap-1.5 border-b-2 py-3 px-3 transition-colors ${
-              activeTab === 'batches'
-                ? 'border-action text-ink font-bold'
-                : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <span>Batch ({batches.length})</span>
-          </button>
+        {/* Tab Navigasi Laci */}
+        <div className="flex shrink-0 overflow-x-auto border-b border-line bg-surface px-3 text-sm font-semibold [&>button]:whitespace-nowrap">
+          {canManage && (
+            <button
+              type="button"
+              aria-pressed={activeTab === 'batches'}
+              onClick={() => setActiveTab('batches')}
+              className={`flex items-center gap-1.5 border-b-2 px-3 py-3 transition-colors ${
+                activeTab === 'batches'
+                  ? 'border-action font-bold text-ink'
+                  : 'border-transparent text-ink-muted hover:text-ink'
+              }`}
+            >
+              <span>Batch ({batches.length})</span>
+            </button>
+          )}
 
           <button
             type="button"
+            aria-pressed={activeTab === 'uom'}
             onClick={() => setActiveTab('uom')}
-            className={`border-b-2 py-3 px-3 transition-colors ${
+            className={`border-b-2 px-3 py-3 transition-colors ${
               activeTab === 'uom'
-                ? 'border-action text-ink font-bold'
+                ? 'border-action font-bold text-ink'
                 : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
             <span>Satuan &amp; harga</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('cards')}
-            className={`border-b-2 py-3 px-3 transition-colors ${
-              activeTab === 'cards'
-                ? 'border-action text-ink font-bold'
-                : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <span>Riwayat stok</span>
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              aria-pressed={activeTab === 'cards'}
+              onClick={() => setActiveTab('cards')}
+              className={`border-b-2 px-3 py-3 transition-colors ${
+                activeTab === 'cards'
+                  ? 'border-action font-bold text-ink'
+                  : 'border-transparent text-ink-muted hover:text-ink'
+              }`}
+            >
+              <span>Riwayat stok</span>
+            </button>
+          )}
 
           <button
             type="button"
+            aria-pressed={activeTab === 'photo'}
             onClick={() => setActiveTab('photo')}
-            className={`border-b-2 py-3 px-3 transition-colors ${
+            className={`border-b-2 px-3 py-3 transition-colors ${
               activeTab === 'photo'
-                ? 'border-action text-ink font-bold'
+                ? 'border-action font-bold text-ink'
                 : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -194,15 +336,31 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
 
         {/* Isi Tab */}
         <div className="flex-1 overflow-y-auto p-4 text-xs">
-          {/* Tab 1: Batch Sesuai DESIGN.md 8.3 */}
+          {batchError && activeTab === 'batches' && (
+            <p role="alert" className="mb-3 rounded-control border border-danger bg-danger-soft p-3 text-xs text-danger-ink">
+              {batchError}{' '}
+              <button type="button" onClick={() => loadBatches(medicine.id)} className="font-semibold underline">
+                Muat ulang batch
+              </button>
+            </p>
+          )}
+          {cardsError && activeTab === 'cards' && (
+            <p role="alert" className="mb-3 rounded-control border border-danger bg-danger-soft p-3 text-xs text-danger-ink">
+              {cardsError}{' '}
+              <button type="button" onClick={() => loadStockCards(medicine.id)} className="font-semibold underline">
+                Muat ulang riwayat
+              </button>
+            </p>
+          )}
+
           {activeTab === 'batches' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-ink-muted text-[11px]">
-                <span>Daftar batch FEFO berurutan tanggal kedaluwarsa</span>
+              <div className="flex items-center justify-between text-xs text-ink-muted">
+                <span>Urutan batch FEFO berdasarkan tanggal kedaluwarsa</span>
                 <button
                   type="button"
                   onClick={() => loadBatches(medicine.id)}
-                  className="flex items-center gap-1 text-action hover:underline"
+                  className="inline-flex items-center gap-1 font-semibold text-action hover:underline"
                 >
                   <RefreshCw className={`h-3 w-3 ${isLoadingBatches ? 'animate-spin' : ''}`} />
                   <span>Segarkan</span>
@@ -210,97 +368,83 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
               </div>
 
               {isLoadingBatches ? (
-                <div className="py-12 text-center text-ink-muted">
-                  Memuat data batch FEFO...
-                </div>
+                <div className="py-12 text-center text-ink-muted">Memuat data batch FEFO...</div>
               ) : batches.length === 0 ? (
                 <div className="rounded-control border border-line bg-sunken p-6 text-center text-ink-muted">
                   Belum ada batch aktif untuk obat ini. Terima faktur PBF untuk menambah stok.
                 </div>
               ) : (
-                <div className="space-y-2">
+                <ul className="divide-y divide-line rounded-control border border-line bg-surface">
                   {batches.map((batch, idx) => {
                     const days = batch.daysUntilExpiry;
                     const isFirstActive = idx === 0 && days > 0;
                     const isExpired = days <= 0;
 
                     return (
-                      <div
+                      <li
                         key={batch.id}
-                        className={`rounded-control border p-3 ${
-                          isExpired
-                            ? 'border-danger-ink/30 bg-danger-soft/40'
-                            : isFirstActive
-                            ? 'border-line-input bg-mint/15'
-                            : 'border-line bg-surface'
+                        className={`p-3 ${
+                          isExpired ? 'bg-danger-soft/50' : isFirstActive ? 'bg-selected/70' : ''
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-semibold text-ink">
-                              {batch.batchNumber}
-                            </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-semibold text-ink">{batch.batchNumber}</span>
                             {isFirstActive && (
-                              <span className="rounded-full bg-mint px-2 py-0.5 text-[10px] font-semibold text-ink border border-line-input">
+                              <span className="rounded-full border border-line-input bg-selected px-2 py-0.5 text-[11px] font-semibold text-ink">
                                 Dijual lebih dulu
                               </span>
                             )}
                             {isExpired && (
-                              <span className="rounded-full bg-danger px-2 py-0.5 text-[10px] font-semibold text-white">
+                              <span className="rounded-full bg-danger px-2 py-0.5 text-[11px] font-semibold text-white">
                                 Tidak dijual
                               </span>
                             )}
                           </div>
-                          <span className="tabular-nums font-mono text-xs font-semibold text-ink">
+                          <span className="tabular-nums font-semibold text-ink">
                             {formatNumberId(batch.currentStock)} {batch.baseUnit}
                           </span>
                         </div>
 
-                        <div className="mt-2 flex items-center justify-between text-[11px] text-ink-muted">
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                           <span>PBF: {batch.supplierName}</span>
                           <div className="flex items-center gap-2">
-                            <span className="font-mono">ED: {batch.expiryDate}</span>
+                            <span className="tabular-nums">ED: {formatDateId(batch.expiryDate)}</span>
                             <StatusBadge kind="batch" daysUntilExpiry={days} compact />
                           </div>
                         </div>
-                      </div>
+                      </li>
                     );
                   })}
-                </div>
+                </ul>
               )}
             </div>
           )}
 
-          {/* Tab 2: Satuan & Harga */}
           {activeTab === 'uom' && (
             <div className="space-y-3">
-              <div className="text-[11px] text-ink-muted">
-                Tingkatan harga jual per satuan kemasan
-              </div>
-
+              <p className="text-xs text-ink-muted">Tingkatan harga jual per satuan kemasan</p>
               <div className="overflow-x-auto rounded-control border border-line">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-line bg-sunken text-ink-muted text-[11px]">
+                  <thead className="border-b border-line bg-sunken text-ink-soft">
                     <tr>
-                      <th className="px-3 py-2">Kemasan</th>
-                      <th className="px-3 py-2 text-right">Pengali</th>
-                      <th className="px-3 py-2 text-right">Harga reguler</th>
-                      <th className="px-3 py-2 text-right">Harga mitra</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Kemasan</th>
+                      <th scope="col" className="px-3 py-2 text-right font-semibold">Pengali</th>
+                      <th scope="col" className="px-3 py-2 text-right font-semibold">Harga reguler</th>
+                      <th scope="col" className="px-3 py-2 text-right font-semibold">Harga mitra</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-line bg-surface font-mono">
+                  <tbody className="divide-y divide-line bg-surface">
                     {medicine.uomConversions.map((uom) => (
                       <tr key={uom.unitName} className="hover:bg-hover">
-                        <td className="px-3 py-2 font-sans font-semibold text-ink">
-                          {uom.unitName}
-                        </td>
-                        <td className="px-3 py-2 text-right text-ink-soft">
+                        <td className="px-3 py-2 font-semibold text-ink">{uom.unitName}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-ink-soft">
                           x{uom.multiplierToBase}
                         </td>
-                        <td className="px-3 py-2 text-right font-semibold text-ink tabular-nums">
+                        <td className="px-3 py-2 text-right font-semibold tabular-nums text-ink">
                           {formatRupiah(uom.sellingPriceRegular)}
                         </td>
-                        <td className="px-3 py-2 text-right font-semibold text-action tabular-nums">
+                        <td className="px-3 py-2 text-right font-semibold tabular-nums text-action">
                           {formatRupiah(uom.sellingPricePartner)}
                         </td>
                       </tr>
@@ -311,119 +455,116 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
             </div>
           )}
 
-          {/* Tab 3: Riwayat Kartu Stok */}
           {activeTab === 'cards' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-ink-muted text-[11px]">
-                <span>Buku besar mutasi stok append-only</span>
+              <div className="flex items-center justify-between text-xs text-ink-muted">
+                <span>Buku besar mutasi stok permanen</span>
                 <button
                   type="button"
                   onClick={() => loadStockCards(medicine.id)}
-                  className="flex items-center gap-1 text-action hover:underline"
+                  className="inline-flex items-center gap-1 font-semibold text-action hover:underline"
                 >
                   <RefreshCw className={`h-3 w-3 ${isLoadingCards ? 'animate-spin' : ''}`} />
                   <span>Segarkan</span>
                 </button>
               </div>
 
-              {isLoadingCards ? (
-                <div className="py-12 text-center text-ink-muted">
-                  Memuat data kartu stok...
-                </div>
+              {isLoadingCards && entries.length === 0 ? (
+                <div className="py-12 text-center text-ink-muted">Memuat data kartu stok...</div>
               ) : entries.length === 0 ? (
                 <div className="rounded-control border border-line bg-sunken p-6 text-center text-ink-muted">
                   Belum ada mutasi stok untuk obat ini.
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {entries.map((entry) => {
-                    const isPositive = entry.qtyChange > 0;
-                    return (
-                      <div
-                        key={entry.id}
-                        className="rounded-control border border-line bg-surface p-3 hover:bg-hover transition-colors"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                entry.movementType === 'IN_INVOICE'
-                                  ? 'bg-mint text-ink border border-line-input'
-                                  : 'bg-sand text-ink border border-line-input'
-                              }`}
-                            >
-                              {entry.movementType === 'IN_INVOICE' ? 'Masuk faktur' : 'Keluar kasir'}
-                            </span>
-                            <span className="font-mono text-xs text-ink-soft">
-                              Batch: {entry.batchNumber}
+                <>
+                  <ul className="divide-y divide-line rounded-control border border-line bg-surface">
+                    {entries.map((entry) => {
+                      const isPositive = entry.qtyChange > 0;
+                      return (
+                        <li key={entry.id} className="p-3 hover:bg-hover">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <StatusBadge kind="movement" movementType={entry.movementType} compact />
+                              <span className="font-mono text-xs text-ink-soft">
+                                Batch: {entry.batchNumber}
+                              </span>
+                            </div>
+                            <span className="tabular-nums text-xs text-ink-muted">
+                              {formatDateId(entry.createdAt, { includeTime: true })}
                             </span>
                           </div>
-                          <span className="font-mono text-[11px] text-ink-muted">
-                            {formatDateId(entry.createdAt)}
-                          </span>
-                        </div>
 
-                        <div className="mt-2 flex items-center justify-between border-t border-line pt-2 text-xs">
-                          <span className="text-[11px] text-ink-muted">
-                            Ref: <span className="font-mono text-ink-soft">{entry.referenceId}</span>
-                          </span>
-                          <div className="flex items-center gap-2 font-mono">
-                            <span
-                              className={`font-semibold tabular-nums ${
-                                isPositive ? 'text-action' : 'text-danger-ink'
-                              }`}
-                            >
-                              {isPositive ? `+${entry.qtyChange}` : entry.qtyChange}
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-ink-muted">
+                              Ref: <span className="font-mono text-ink-soft">{entry.referenceId}</span>
                             </span>
-                            <span className="text-ink-muted">→</span>
-                            <span className="font-bold text-ink tabular-nums">
-                              {entry.balanceAfter}
-                            </span>
+                            <div className="flex items-center gap-2 tabular-nums">
+                              <span
+                                className={`font-semibold ${
+                                  isPositive ? 'text-action' : 'text-danger-ink'
+                                }`}
+                              >
+                                {isPositive ? `+${formatNumberId(entry.qtyChange)}` : formatNumberId(entry.qtyChange)}
+                              </span>
+                              <span className="text-ink-muted">saldo</span>
+                              <span className="font-bold text-ink">
+                                {formatNumberId(entry.balanceAfter)} {entry.baseUnit}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {cardsHasMore && (
+                    <button
+                      type="button"
+                      disabled={isLoadingCards}
+                      onClick={() => loadStockCards(medicine.id, cardsPage + 1)}
+                      className="min-h-10 w-full rounded-control border border-line-input bg-surface px-3 py-2 text-xs font-semibold text-ink hover:bg-hover"
+                    >
+                      {isLoadingCards ? 'Memuat mutasi...' : 'Muat mutasi berikutnya'}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           )}
 
-          {/* Tab 4: Unggah Foto Kemasan */}
           {activeTab === 'photo' && (
             <div className="space-y-4">
               <div>
-                <h4 className="font-semibold text-ink">Foto kemasan obat</h4>
-                <p className="mt-0.5 text-[11px] text-ink-muted">
-                  Unggah berkas foto kemasan resmi (JPEG, PNG, atau WEBP maks 5 MB)
+                <h3 className="text-sm font-semibold text-ink">Foto kemasan obat</h3>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Unggah berkas foto kemasan resmi (JPEG, PNG, atau WEBP maks 5 MB).
                 </p>
               </div>
 
               {medicine.imagePath && (
-                <div className="rounded-control border border-line p-2 text-center bg-canvas">
+                <div className="rounded-control border border-line bg-canvas p-3 text-center">
                   <img
                     src={medicine.imagePath}
                     alt={medicine.name}
                     className="mx-auto max-h-48 rounded object-contain"
                   />
-                  <div className="mt-1 font-mono text-[10px] text-ink-muted truncate">
-                    {medicine.imagePath}
-                  </div>
                 </div>
               )}
 
-              <FileDropzone
-                label="Unggah foto kemasan obat"
-                acceptMimeTypes={['image/jpeg', 'image/png', 'image/webp']}
-                maxSizeBytes={5 * 1024 * 1024}
-                onUploadFile={handleUploadImage}
-                isUploading={isUploading}
-              />
+              {canManage && (
+                <FileDropzone
+                  label="Unggah foto kemasan obat"
+                  acceptMimeTypes={['image/jpeg', 'image/png', 'image/webp']}
+                  maxSizeBytes={5 * 1024 * 1024}
+                  onUploadFile={handleUploadImage}
+                  isUploading={isUploading}
+                />
+              )}
             </div>
           )}
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 };
 

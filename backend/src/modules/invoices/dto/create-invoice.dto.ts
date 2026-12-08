@@ -1,5 +1,6 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsDateString,
@@ -9,6 +10,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -28,6 +30,7 @@ export class CreateInvoiceItemDto implements CreateInvoiceItemInputDto {
   })
   medicineId!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nomor batch item faktur gagal. Kolom batchNumber wajib berupa teks (string) maksimal 100 karakter. Silakan isi nomor batch fisik yang tertera pada kemasan obat.',
@@ -43,7 +46,7 @@ export class CreateInvoiceItemDto implements CreateInvoiceItemInputDto {
   batchNumber!: string;
 
   @IsDateString(
-    {},
+    { strict: true },
     {
       message:
         'Validasi tanggal kedaluwarsa (ED) batch gagal. Kolom expiryDate harus berformat tanggal ISO YYYY-MM-DD (contoh: 2028-12-31). Silakan masukkan tanggal kedaluwarsa yang benar.',
@@ -51,6 +54,7 @@ export class CreateInvoiceItemDto implements CreateInvoiceItemInputDto {
   )
   expiryDate!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi satuan beli (UOM) item faktur gagal. Kolom uomUnitName wajib berupa teks (string) maksimal 32 karakter. Silakan isi satuan kemasan seperti Box, Strip, atau Tablet.',
@@ -74,6 +78,7 @@ export class CreateInvoiceItemDto implements CreateInvoiceItemInputDto {
     message:
       'Validasi kuantitas beli gagal. Nilai qtyInUom kurang dari 1. Silakan masukkan kuantitas penerimaan barang minimal 1 satuan.',
   })
+  @Max(1000000, { message: 'Kuantitas penerimaan melebihi 1.000.000 satuan. Pisahkan penerimaan ke beberapa faktur.' })
   qtyInUom!: number;
 
   @Type(() => Number)
@@ -85,10 +90,12 @@ export class CreateInvoiceItemDto implements CreateInvoiceItemInputDto {
     message:
       'Validasi harga beli per satuan gagal. Nilai purchasePricePerUom bernilai negatif (di bawah Rp0). Silakan masukkan harga beli minimal 0.',
   })
+  @Max(2147483647, { message: 'Harga beli melebihi Rp2.147.483.647 per satuan. Periksa harga pada faktur.' })
   purchasePricePerUom!: number;
 }
 
 export class CreateInvoiceDto implements CreatePbfInvoiceRequestDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nomor faktur PBF gagal. Kolom invoiceNumber wajib berupa teks (string) maksimal 100 karakter. Silakan masukkan nomor faktur resmi dari pemasok PBF.',
@@ -110,7 +117,7 @@ export class CreateInvoiceDto implements CreatePbfInvoiceRequestDto {
   supplierId!: string;
 
   @IsDateString(
-    {},
+    { strict: true },
     {
       message:
         'Validasi tanggal faktur gagal. Kolom invoiceDate harus berformat tanggal ISO YYYY-MM-DD (contoh: 2026-11-05). Silakan periksa penulisan tanggal faktur.',
@@ -119,7 +126,7 @@ export class CreateInvoiceDto implements CreatePbfInvoiceRequestDto {
   invoiceDate!: string;
 
   @IsDateString(
-    {},
+    { strict: true },
     {
       message:
         'Validasi tanggal jatuh tempo faktur gagal. Kolom dueDate harus berformat tanggal ISO YYYY-MM-DD (contoh: 2026-12-05). Silakan periksa penulisan tanggal jatuh tempo.',
@@ -135,6 +142,7 @@ export class CreateInvoiceDto implements CreatePbfInvoiceRequestDto {
   paymentStatus?: PaymentStatus;
 
   @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi catatan faktur gagal. Kolom notes wajib berupa teks (string). Silakan isi catatan teks atau kosongkan kolom ini.',
@@ -153,6 +161,7 @@ export class CreateInvoiceDto implements CreatePbfInvoiceRequestDto {
     message:
       'Validasi daftar item faktur gagal. Larik items memiliki 0 elemen. Silakan masukkan minimal 1 item obat yang diterima dari PBF.',
   })
+  @ArrayMaxSize(200, { message: 'Faktur memuat lebih dari 200 item. Pisahkan ke beberapa faktur.' })
   @ValidateNested({ each: true })
   @Type(() => CreateInvoiceItemDto)
   items!: CreateInvoiceItemDto[];

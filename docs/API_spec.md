@@ -1,6 +1,6 @@
 # REST API Specification (v1)
 
-This document specifies all REST API endpoints for **Raddina Health Service (RHS)**. The backend is built with NestJS 12 (`@nestjs/platform-express`), Drizzle ORM, and PostgreSQL 17. All endpoint routes, payload contracts, and response envelopes adhere to `shared/api-contracts.ts` and `backend/src/db/schema.ts`.
+This document specifies all REST API endpoints for **Raddina Health Service (RHS)**. The backend is built with NestJS 11 (`@nestjs/platform-express`), Drizzle ORM, and PostgreSQL 17. All endpoint routes, payload contracts, and response envelopes adhere to `shared/api-contracts.ts` and `backend/src/db/schema.ts`.
 
 ---
 
@@ -25,7 +25,7 @@ All errors return normalized JSON envelopes from `AllExceptionsFilter`:
 ```json
 {
   "statusCode": 400,
-  "error": "Bad Request",
+  "errorCode": "BAD_REQUEST",
   "message": "Invoice processing failed. Unit \"Bottle\" is not defined for medicine \"Amoxicillin 500mg\" (SKU: MED-AMX-500). Use an existing unit or add a new conversion in the master catalog.",
   "path": "/api/v1/invoices",
   "timestamp": "2026-11-05T01:20:00.000Z"
@@ -56,12 +56,12 @@ All errors return normalized JSON envelopes from `AllExceptionsFilter`:
 | 16 | `SUPPLIERS.LIST` | `GET /api/v1/suppliers` | `JwtAuthGuard` | `200 OK` |
 | 17 | `SUPPLIERS.CREATE` | `POST /api/v1/suppliers` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `201 Created` |
 | 18 | `SUPPLIERS.UPDATE` | `PATCH /api/v1/suppliers/:id` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
-| 19 | `INVOICES.LIST` | `GET /api/v1/invoices` | `JwtAuthGuard` | `200 OK` |
-| 20 | `INVOICES.DETAIL` | `GET /api/v1/invoices/:id` | `JwtAuthGuard` | `200 OK` |
+| 19 | `INVOICES.LIST` | `GET /api/v1/invoices` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
+| 20 | `INVOICES.DETAIL` | `GET /api/v1/invoices/:id` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
 | 21 | `INVOICES.CREATE` | `POST /api/v1/invoices` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `201 Created` |
 | 22 | `INVOICES.UPLOAD_SCAN` | `POST /api/v1/invoices/:id/scan` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `201 Created` |
-| 23 | `INVENTORY.BATCHES` | `GET /api/v1/inventory/batches` | `JwtAuthGuard` | `200 OK` |
-| 24 | `INVENTORY.STOCK_CARDS` | `GET /api/v1/inventory/stock-cards` | `JwtAuthGuard` | `200 OK` |
+| 23 | `INVENTORY.BATCHES` | `GET /api/v1/inventory/batches` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
+| 24 | `INVENTORY.STOCK_CARDS` | `GET /api/v1/inventory/stock-cards` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
 | 25 | `SALES.PREVIEW_FEFO` | `POST /api/v1/sales/preview-fefo` | `JwtAuthGuard` | `200 OK` |
 | 26 | `SALES.CHECKOUT` | `POST /api/v1/sales/checkout` | `JwtAuthGuard` | `201 Created` |
 | 27 | `SALES.LIST` | `GET /api/v1/sales` | `JwtAuthGuard` | `200 OK` |
@@ -72,6 +72,9 @@ All errors return normalized JSON envelopes from `AllExceptionsFilter`:
 | 32 | `PROCUREMENT.PURCHASE_ORDERS` | `GET /api/v1/procurement/purchase-orders` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
 | 33 | `PROCUREMENT.PURCHASE_ORDERS` | `POST /api/v1/procurement/purchase-orders` | `JwtAuthGuard`, `RolesGuard` (`PHARMACIST`), `ActiveSipaGuard` | `201 Created` |
 | 34 | `NOTIFICATIONS.NEAR_EXPIRY_DIGEST` | `POST /api/v1/notifications/near-expiry-digest` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
+| 35 | `CATEGORIES.UPDATE` | `PATCH /api/v1/categories/:id` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
+| 36 | `PROCUREMENT.PURCHASE_ORDER_DETAIL` | `GET /api/v1/procurement/purchase-orders/:id` | `JwtAuthGuard`, `RolesGuard` (`OWNER`, `PHARMACIST`) | `200 OK` |
+| 37 | `PROCUREMENT.RESEND_PURCHASE_ORDER` | `POST /api/v1/procurement/purchase-orders/:id/resend` | `JwtAuthGuard`, `RolesGuard` (`PHARMACIST`), `ActiveSipaGuard` | `200 OK` |
 
 ---
 
@@ -122,13 +125,13 @@ Authenticates user credentials and issues an `accessToken` and `refreshToken` pa
 - **Errors**: `401 Unauthorized` (invalid email or password).
 
 #### `POST /api/v1/auth/refresh`
-Rotates the session by revoking the old refresh token hash in `refresh_tokens` and returning a new token pair.
+Rotates the session with one conditional `UPDATE ... RETURNING` and inserts the replacement refresh token in the same transaction. Concurrent uses of one token yield one successful rotation; subsequent uses return `401`. Refresh and logout serialize on a shared per-user advisory lock, so a concurrent rotation cannot leave a replacement token active after logout has completed.
 - **Request Body**: `{ "refreshToken": "<token>" }`
 - **Response `200 OK`**: Returns `AuthTokenResponseDto`.
 
 #### `POST /api/v1/auth/logout`
-Revokes the caller's active refresh token session.
-- **Response `200 OK`**: `{ "revoked": true, "message": "Logged out successfully." }`
+Revokes all active refresh token sessions belonging to the caller.
+- **Response `200 OK`**: `{ "message": "Sesi pengguna berhasil diakhiri dan refresh token telah dicabut." }`
 
 #### `GET /api/v1/auth/me`
 Returns the authenticated profile and calculates `isSipaActive` (`role === 'PHARMACIST' && noSipa !== null && sipaExpiryDate > CURRENT_DATE`).
@@ -151,6 +154,7 @@ Owner-only endpoints. Used to list staff and promote an account to `PHARMACIST` 
 
 #### `GET /api/v1/categories` and `POST /api/v1/categories`
 - `GET`: Returns medicine categories ordered by name ascending.
+- `PATCH /api/v1/categories/:id`: Updates category name and description, rejects duplicate names (`409`) and unknown IDs (`404`). Requires `name` in the request.
 - `POST`: Creates a category (`@Roles('OWNER', 'PHARMACIST')`). Rejects duplicates with `409 Conflict`.
 
 #### `GET /api/v1/medicines`
@@ -161,13 +165,15 @@ Returns a paginated list (`PaginatedResponse<MedicineSummaryDto>`) including pac
   - `categoryId`: Filter by category UUID.
   - `classification`: Filter by regulatory tier (`BEBAS`, `BEBAS_TERBATAS`, `KERAS`, etc.).
   - `paretoClass`: Filter by Pareto class (`A`, `B`, `C`).
+  - `isActive`: `true` or `false`.
+  - `stockStatus`: `ALL`, `LOW` (positive stock at or below minimum), `EMPTY` (no dispensable stock), `AVAILABLE` (positive dispensable stock), or `NEAR_ED` (positive stock expiring in 1 to 90 days). `OUT` aliases `EMPTY`; `LOW_STOCK` aliases `LOW`. Filters apply before pagination and count.
   - `page` (default `1`) and `limit` (default `20`, maximum `100`).
 
 #### `GET /api/v1/medicines/:id`
-Returns full medicine details including UOM conversions and active batches sorted by FEFO. Returns `404 Not Found` if the ID does not exist.
+Returns medicine details including UOM conversions and batches sorted by FEFO. `costPricePerBaseUnit` is omitted from batch rows for `CASHIER`. Returns `404 Not Found` if the ID does not exist.
 
 #### `POST /api/v1/medicines` and `PATCH /api/v1/medicines/:id`
-Creates or updates a medicine record and packaging hierarchy in an atomic `db.transaction`. Requires at least one packaging unit with `multiplierToBase === 1`.
+Creates or updates a medicine record and packaging hierarchy in an atomic `db.transaction`. Requires a packaging unit matching `baseUnit` with `multiplierToBase === 1`. Changing `baseUnit` after any batch, stock card, invoice, sale, or purchase order exists returns `409`, even if current stock is zero. Stock writers and catalog updates lock the medicine row to avoid a concurrent unit change.
 - **Request Body `POST /api/v1/medicines` (`CreateMedicineRequestDto`)**:
   ```json
   {
@@ -177,7 +183,6 @@ Creates or updates a medicine record and packaging hierarchy in an atomic `db.tr
     "activeIngredient": "Amoxicillin Trihydrate 500 mg",
     "baseUnit": "Tablet",
     "classification": "KERAS",
-    "dosageForm": "TABLET",
     "minStockBaseUnit": 100,
     "uomConversions": [
       {
@@ -221,7 +226,7 @@ Retrieves distributor intake invoices with nested item rows.
 Records received shipments inside a database transaction:
 1. Validates `uomUnitName` against configured conversions for each medicine.
 2. Calculates `receivedBaseQty = qtyInUom * multiplierToBase` and base unit cost `costPricePerBaseUnit = (purchasePricePerUom / multiplierToBase).toFixed(4)`.
-3. Creates or updates rows in `medicine_batches` for matching `(medicineId, batchNumber, supplierId)`.
+3. Atomically inserts or increments `medicine_batches` for matching `(medicineId, batchNumber, supplierId)` using `ON CONFLICT ... DO UPDATE ... RETURNING`. Ledger balances come from the returned row, including concurrent receipts. A different expiry date for the same lot returns `409` and rolls back the entire invoice. The lot HPP is the weighted mean of remaining stock value and incoming stock value, rounded to 4 decimals; historical invoice and sale cost snapshots remain unchanged.
 4. Writes records to `pbf_invoices` and `pbf_invoice_items`.
 5. Appends immutable audit records to `stock_cards` with `movementType: 'IN_INVOICE'`.
 
@@ -229,28 +234,32 @@ Records received shipments inside a database transaction:
 Uploads a physical invoice scan (`multipart/form-data`, form field `file`). Accepts PDF, JPEG, PNG, or WebP up to 5 MB with binary signature validation.
 
 #### `GET /api/v1/inventory/batches`
-Returns active batches sorted by FEFO (`expiryDate ASC, createdAt ASC`) with `daysUntilExpiry` and `expiryStatus` (`ACTIVE`, `NEAR_EXPIRY`, `EXPIRED`).
+Requires `OWNER` or `PHARMACIST`. Returns batches sorted by FEFO (`expiryDate ASC, createdAt ASC`) with `daysUntilExpiry` and `expiryStatus` (`ACTIVE`, `NEAR_EXPIRY`, `EXPIRED`).
 
 #### `GET /api/v1/inventory/stock-cards`
-Returns paginated stock card records (`PaginatedResponse<StockCardEntryDto>`) sorted newest first (`createdAt DESC`). Supports filtering by `medicineId`, `batchId`, and `movementType`.
+Returns paginated stock card records (`PaginatedResponse<StockCardEntryDto>`) sorted newest first (`createdAt DESC`). Requires `OWNER` or `PHARMACIST`. Supports `medicineId`, `batchId`, `movementType`, `search` (medicine name/SKU, batch, reference, or actor), `dateFrom`, and `dateTo` (inclusive calendar dates, `YYYY-MM-DD`). Filters and counts use the same joined records. `page` defaults to 1 and `limit` defaults to 30, capped at 100.
 
 ---
 
 ### 3.4 POS Cashier Station and FEFO Allocation (US-04)
 
 #### `POST /api/v1/sales/preview-fefo`
-Calculates an in-memory FEFO simulation for a cart without writing to the database. Returns batch allocation breakdowns, shortage quantities, and generic substitutes sharing the same active ingredient when stock is insufficient.
+Calculates an in-memory FEFO simulation for a cart without writing to the database. Returns batch allocation breakdowns, shortage quantities, and catalog alternatives sharing the same active ingredient. All cart lines share a per-batch reservation budget, so multiple UOM lines cannot each claim the same available units. Alternatives are catalog matches and require a pharmacist to confirm suitability.
 
 #### `POST /api/v1/sales/checkout`
-Executes point-of-sale checkout within a database transaction holding row locks (`SELECT ... FOR UPDATE`):
+Optional `idempotencyKey` (1 to 128 characters) can be supplied in the body or `Idempotency-Key` header. If both are present they must match. The key is namespaced by the authenticated cashier and persisted with a SHA-256 fingerprint of the checkout payload. Concurrent retries with the same key and payload return the original `SaleDetailDto`, without another sale or stock deduction. Reusing a key with a different payload returns `409`. Keep the same key when retrying an uncertain network result.
+
+Cart lines may also include `expectedMultiplierToBase` and `expectedUnitSellingPrice` copied from the verified server preview. A changed multiplier or per-UOM price returns `409`, including changes that keep the total equal. Optional `expectedTotal` is the whole-Rupiah total confirmed by the cashier. If server prices now produce a different total, checkout returns `409` before stock changes. The client must refresh its preview and request confirmation again.
+
+Executes checkout in one transaction, locking medicine IDs in sorted order before batch rows (`SELECT ... FOR UPDATE`):
 1. Filters unexpired batches (`current_stock > 0 AND expiry_date > CURRENT_DATE`).
-2. Sorts batches by `expiry_date ASC, created_at ASC`.
+2. Sorts batches by `expiry_date ASC, created_at ASC, id ASC`.
 3. If active stock is insufficient, rolls back and returns **`422 Unprocessable Entity`** with generic alternatives.
 4. Enforces official prices from `medicine_uom_conversions` according to `pricingTier`.
 5. Deducts batch balances, stores allocation records in `sale_item_batch_allocations`, and appends `OUT_SALE` records to `stock_cards`.
 
 #### `GET /api/v1/sales` and `GET /api/v1/sales/:id`
-Retrieves past sales transactions, item breakdowns, and allocated batch details.
+Returns `PaginatedResponse<SaleSummaryDto>` for the list and `SaleDetailDto` for details. Canonical fields are `cashierName`, `items[].batchAllocations`, and optional `unitCostPrice` on allocations. `CASHIER` can read only their own transactions; another cashier's sale returns `404`. Allocation HPP is omitted from cashier detail and checkout responses. Owners and pharmacists can read all sales.
 
 ---
 
@@ -262,7 +271,7 @@ Calculates gross revenue contributions over a selectable window (default 90 days
 - Class `B`: $R_{(k)} > 0 \land 0.80 \le C_{k-1} < 0.95$
 - Class `C`: $C_{k-1} \ge 0.95 \lor R_{(k)} = 0$
 
-`POST /api/v1/analytics/pareto/recalculate` persists updated tiers to `medicines.pareto_class`.
+`days` must be a finite integer between 1 and 3,650. `GET` accepts the query parameter. Recalculation accepts `{ "days": 7 }` in the body or `?days=7` (query takes precedence); its response includes effective `days`, `updatedCount`, `summary`, and `items`. Invalid periods return `400`. Recalculation persists updated tiers to `medicines.pareto_class`. Both endpoints require `OWNER` or `PHARMACIST`. Ratios in analytics responses range from 0 to 1; format them as percentages once.
 
 #### `GET /api/v1/procurement/defekta`
 Returns medicines requiring reordering using:
@@ -270,11 +279,23 @@ Returns medicines requiring reordering using:
 - Reorder point: $\text{ROP}_m = \max(M_m, \lceil 7 \times \bar{d}_m \rceil)$
 - Qualification condition: $\text{ROP}_m > 0 \land S_m^{\text{active}} \le \text{ROP}_m$
 - Recommended quantity: $Q_m^{\text{order}} = \max(1, \max(2 \times M_m, \lceil 14 \times \bar{d}_m \rceil) - S_m^{\text{active}})$
-- Includes the distributor offering the lowest unit cost over the last 90 days.
+- Recommends the lowest unit-cost distributor from invoices in the last 90 days; if none exists for the medicine, the current engine falls back to older invoice history. A null recommendation requires the operator to choose a supplier.
 
 #### `GET /api/v1/procurement/purchase-orders` and `POST /api/v1/procurement/purchase-orders`
 - `GET`: Lists issued purchase orders.
-- `POST`: Protected by `JwtAuthGuard`, `RolesGuard('PHARMACIST')`, and `ActiveSipaGuard`. If the pharmacist holds an expired license or no SIPA number, the request is rejected with **`403 Forbidden`**. If active, creates the order and sends a formatted HTML email to the distributor via SMTP.
+- `POST`: Protected by `JwtAuthGuard`, `RolesGuard('PHARMACIST')`, and `ActiveSipaGuard`. If the pharmacist holds an expired license or no SIPA number, the request is rejected with **`403 Forbidden`**. If active, creates the order with a unique `SP-YYYY-NNNN` number assigned under a transaction advisory lock, then attempts SMTP delivery. Successful delivery returns `SENT_EMAIL` and `emailSentAt`; a failed SMTP attempt returns the saved order as `ISSUED`, without claiming delivery. Duplicate medicine lines are rejected with `400`.
+
+#### `POST /api/v1/procurement/purchase-orders/:id/resend`
+Requires a pharmacist with active SIPA. Retries SMTP delivery for the existing `ISSUED` order, preserving its ID and SP number. Requests for an already sent or received order return the existing status without another email. Concurrent retry requests are serialized. SMTP delivery and database persistence cannot form one atomic transaction: a server crash after SMTP accepts an email can still require manual delivery reconciliation.
 
 #### `POST /api/v1/notifications/near-expiry-digest`
 Scans for batches with remaining shelf life under 90 days and dispatches a summary digest to pharmacy management.
+
+
+## 4. Bounds and runtime configuration
+
+- Invoice and sale carts permit 1 to 200 lines. A medicine permits 1 to 20 UOM rows. Quantity and UOM multiplier inputs are capped at 1,000,000; computed base quantity cannot exceed 2,147,483,647. Whole-Rupiah UOM prices fit PostgreSQL integer storage. Totals and cash payments must remain safe JavaScript integers.
+- Purchase-order `estimatedUnitCost` is a nonnegative decimal string with at most 10 integer digits and 4 decimals. Scientific notation, `NaN`, `Infinity`, and negative values are rejected with `400`.
+- Global API throttling permits 300 requests per minute per tracker. Register/login permit 10 requests per minute and refresh permits 30; isolated tests skip throttling.
+- Production requires nondefault access and refresh secrets of at least 32 characters, an explicit database URL, and explicit HTTPS CORS origins. Development sample secrets are rejected in production. Browser tokens still use bearer authentication; this reference does not claim HttpOnly-cookie protection.
+- Uploads use `UPLOAD_DIR` or the local `uploads` directory. Accepted content receives a canonical `.jpg`, `.png`, `.webp`, or `.pdf` extension based on its verified signature, regardless of its submitted filename. Signature checks do not constitute a full image decoder or malware scan.

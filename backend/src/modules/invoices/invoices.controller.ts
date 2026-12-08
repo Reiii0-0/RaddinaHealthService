@@ -7,11 +7,15 @@ import {
   Param,
   Post,
   Query,
+  Res,
+  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Response } from 'express';
+import { createReadStream } from 'fs';
 import {
   CurrentUser,
   JwtUserPayload,
@@ -27,7 +31,8 @@ import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { InvoicesService, PbfInvoiceDetailDto } from './invoices.service';
 
 @Controller('api/v1/invoices')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('OWNER', 'PHARMACIST')
 export class InvoicesController {
   constructor(private readonly invoicesService: InvoicesService) {}
 
@@ -37,6 +42,27 @@ export class InvoicesController {
     @Query('paymentStatus') paymentStatus?: string,
   ): Promise<PbfInvoiceDetailDto[]> {
     return this.invoicesService.findAll({ supplierId, paymentStatus });
+  }
+
+  @Get(':id/scan')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER', 'PHARMACIST')
+  async getScan(
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const resolved = await this.invoicesService.resolveScanFile(id);
+    const safeDispositionName = resolved.fileName.replace(/["\\\r\n]/g, '');
+
+    res.setHeader('Content-Type', resolved.contentType);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${safeDispositionName}"`,
+    );
+
+    return new StreamableFile(createReadStream(resolved.absolutePath));
   }
 
   @Get(':id')

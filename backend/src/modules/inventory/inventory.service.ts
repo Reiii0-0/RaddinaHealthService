@@ -1,5 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { and, asc, count, desc, eq, ilike, or, sql, SQL } from 'drizzle-orm';
 import {
   BatchExpiryStatus,
   BatchStockItemDto,
@@ -7,6 +7,7 @@ import {
   StockCardEntryDto,
   StockMovementType,
 } from '@shared/api-contracts';
+import { SQL_JAKARTA_TODAY } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   medicineBatches,
@@ -30,6 +31,9 @@ export interface ListStockCardsQuery {
   medicineId?: string;
   batchId?: string;
   movementType?: string;
+  search?: string;
+  dateFrom?: string;
+  dateTo?: string;
   page?: number;
   limit?: number;
 }
@@ -49,7 +53,7 @@ export class InventoryService {
   }
 
   async findBatches(query: ListBatchesQuery): Promise<BatchStockItemDto[]> {
-    const conditions: any[] = [];
+    const conditions: Array<SQL | undefined> = [];
 
     if (query.medicineId && query.medicineId.trim().length > 0) {
       const medId = query.medicineId.trim();
@@ -77,15 +81,15 @@ export class InventoryService {
 
     if (requestedStatus === 'EXPIRED') {
       conditions.push(
-        sql`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int <= 0`,
+        sql`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int <= 0`,
       );
     } else if (requestedStatus === 'NEAR_EXPIRY') {
       conditions.push(
-        sql`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int BETWEEN 1 AND 90`,
+        sql`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int BETWEEN 1 AND 90`,
       );
     } else if (requestedStatus === 'ACTIVE') {
       conditions.push(
-        sql`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int > 90`,
+        sql`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int > 90`,
       );
     }
 
@@ -98,7 +102,7 @@ export class InventoryService {
         medicineSku: medicines.sku,
         baseUnit: medicines.baseUnit,
         supplierName: suppliers.name,
-        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int`,
+        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int`,
       })
       .from(medicineBatches)
       .innerJoin(medicines, eq(medicineBatches.medicineId, medicines.id))
@@ -151,7 +155,30 @@ export class InventoryService {
         : 30;
     const offset = (page - 1) * limit;
 
-    const conditions: any[] = [];
+    const conditions: Array<SQL | undefined> = [];
+    if (query.search?.trim()) {
+      const pattern = `%${query.search.trim()}%`;
+      conditions.push(sql`(${medicines.name} ilike ${pattern} or ${medicines.sku} ilike ${pattern} or ${medicineBatches.batchNumber} ilike ${pattern} or ${stockCards.referenceId} ilike ${pattern} or ${users.fullName} ilike ${pattern})`);
+    }
+    for (const [label, value] of [['dateFrom', query.dateFrom], ['dateTo', query.dateTo]]) {
+      if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) {
+        throw new BadRequestException(`Filter kartu stok gagal. ${label} bukan tanggal YYYY-MM-DD yang sah. Perbaiki tanggal filter.`);
+      }
+    }
+    if (query.dateFrom && query.dateTo && query.dateFrom > query.dateTo) {
+      throw new BadRequestException('Filter kartu stok gagal. Tanggal awal melewati tanggal akhir. Perbaiki rentang tanggal.');
+    }
+    if (query.dateFrom) {
+      conditions.push(
+        sql`${stockCards.createdAt} >= (${query.dateFrom}::timestamp AT TIME ZONE 'Asia/Jakarta')`,
+      );
+    }
+    if (query.dateTo) {
+      conditions.push(
+        sql`${stockCards.createdAt} < ((${query.dateTo}::date + 1)::timestamp AT TIME ZONE 'Asia/Jakarta')`,
+      );
+    }
+
 
     if (query.medicineId && query.medicineId.trim().length > 0) {
       const medId = query.medicineId.trim();
@@ -194,6 +221,9 @@ export class InventoryService {
     const [{ totalCount }] = await this.db
       .select({ totalCount: count() })
       .from(stockCards)
+      .innerJoin(medicines, eq(stockCards.medicineId, medicines.id))
+      .innerJoin(medicineBatches, eq(stockCards.batchId, medicineBatches.id))
+      .innerJoin(users, eq(stockCards.actorUserId, users.id))
       .where(whereClause);
 
     const totalItems = Number(totalCount ?? 0);
@@ -212,7 +242,7 @@ export class InventoryService {
       .innerJoin(medicineBatches, eq(stockCards.batchId, medicineBatches.id))
       .innerJoin(users, eq(stockCards.actorUserId, users.id))
       .where(whereClause)
-      .orderBy(desc(stockCards.createdAt))
+      .orderBy(desc(stockCards.createdAt), desc(stockCards.id))
       .limit(limit)
       .offset(offset);
 

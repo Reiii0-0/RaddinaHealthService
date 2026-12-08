@@ -1,3 +1,4 @@
+import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import type {
@@ -7,13 +8,13 @@ import type {
   UomConversionInputDto,
 } from '@shared/api-contracts';
 import type { CategoryDto } from '@/lib/api-client';
-import { formatRupiah } from '@/lib/formatters';
 
 export interface MedicineFormModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialMedicine?: MedicineSummaryDto | null;
   categories: CategoryDto[];
+  onUpdateCategory?: (id: string, name: string) => Promise<CategoryDto>;
   onCreateCategory?: (name: string) => Promise<CategoryDto>;
   onSubmit: (dto: CreateMedicineRequestDto, editingId?: string) => Promise<void>;
   isSubmitting?: boolean;
@@ -33,40 +34,23 @@ export function MedicineFormModal({
   initialMedicine = null,
   categories,
   onCreateCategory,
+  onUpdateCategory,
   onSubmit,
   isSubmitting = false,
 }: MedicineFormModalProps) {
   const isEditing = Boolean(initialMedicine);
 
+  const [categoryName, setCategoryName] = useState('');
+  const [creatingCategory, setCreatingCategory] = useState(false);
   const [sku, setSku] = useState('');
   const [name, setName] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [activeIngredient, setActiveIngredient] = useState('');
   const [baseUnit, setBaseUnit] = useState('Tablet');
   const [classification, setClassification] = useState<DrugClassification>('BEBAS');
-  const [minStockBaseUnit, setMinStockBaseUnit] = useState<number>(50);
+  const [minStockBaseUnit, setMinStockBaseUnit] = useState<number>(0);
   const [uomRows, setUomRows] = useState<UomConversionInputDto[]>([
-    {
-      unitName: 'Tablet',
-      multiplierToBase: 1,
-      sellingPriceRegular: 1500,
-      sellingPricePartner: 1300,
-      barcode: '',
-    },
-    {
-      unitName: 'Strip',
-      multiplierToBase: 10,
-      sellingPriceRegular: 14000,
-      sellingPricePartner: 12500,
-      barcode: '',
-    },
-    {
-      unitName: 'Box',
-      multiplierToBase: 100,
-      sellingPriceRegular: 132000,
-      sellingPricePartner: 118000,
-      barcode: '',
-    },
+    {unitName: 'Tablet', multiplierToBase: 1, sellingPriceRegular: 0, sellingPricePartner: 0, barcode: ''},
   ]);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -94,8 +78,8 @@ export function MedicineFormModal({
               {
                 unitName: initialMedicine.baseUnit,
                 multiplierToBase: 1,
-                sellingPriceRegular: 1000,
-                sellingPricePartner: 900,
+                sellingPriceRegular: 0,
+                sellingPricePartner: 0,
                 barcode: '',
               },
             ],
@@ -103,29 +87,16 @@ export function MedicineFormModal({
     } else {
       setSku('');
       setName('');
-      setCategoryId(categories[0]?.id || '');
+      setCategoryId('');
       setActiveIngredient('');
       setBaseUnit('Tablet');
       setClassification('BEBAS');
-      setMinStockBaseUnit(50);
+      setMinStockBaseUnit(0);
       setUomRows([
-        {
-          unitName: 'Tablet',
-          multiplierToBase: 1,
-          sellingPriceRegular: 1500,
-          sellingPricePartner: 1300,
-          barcode: '',
-        },
-        {
-          unitName: 'Strip',
-          multiplierToBase: 10,
-          sellingPriceRegular: 14000,
-          sellingPricePartner: 12500,
-          barcode: '',
-        },
+        {unitName: 'Tablet', multiplierToBase: 1, sellingPriceRegular: 0, sellingPricePartner: 0, barcode: ''},
       ]);
     }
-  }, [isOpen, initialMedicine, categories]);
+  }, [isOpen, initialMedicine]);
 
   if (!isOpen) return null;
 
@@ -153,7 +124,7 @@ export function MedicineFormModal({
   const handleUpdateUomRow = (
     index: number,
     field: keyof UomConversionInputDto,
-    value: any,
+    value: string | number,
   ) => {
     setUomRows((prev) =>
       prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row)),
@@ -212,13 +183,8 @@ export function MedicineFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-2xs"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="medicine-form-title"
-    >
-      <div className="flex max-h-[90vh] w-full max-w-[720px] flex-col overflow-hidden rounded-sheet border border-line bg-surface shadow-float">
+    <AccessibleDialog open={isOpen} onClose={onClose} labelledBy="medicine-form-title" className="w-full max-w-[760px]" closeDisabled={isSubmitting}>
+      <div className="flex max-h-[90vh] w-full max-w-[720px] flex-col overflow-hidden bg-surface">
         {/* Kepala Dialog */}
         <div className="flex items-center justify-between border-b border-line px-6 py-4">
           <div>
@@ -231,7 +197,7 @@ export function MedicineFormModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={isSubmitting} onClick={onClose}
             className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
             aria-label="Tutup form obat"
           >
@@ -252,8 +218,8 @@ export function MedicineFormModal({
 
           {/* Bagian 1: Identitas */}
           <div className="space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-soft">
-              1. Identitas obat
+            <h3 className="text-sm font-semibold text-ink-soft">
+              Identitas obat
             </h3>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -268,7 +234,7 @@ export function MedicineFormModal({
                   value={sku}
                   onChange={(e) => setSku(e.target.value)}
                   placeholder="Contoh: AMX-500-GEN"
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs font-mono text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs font-mono text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 />
               </div>
 
@@ -283,7 +249,7 @@ export function MedicineFormModal({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Contoh: Amoxicillin Trihydrate 500 mg"
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs font-semibold text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs font-semibold text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 />
               </div>
             </div>
@@ -298,7 +264,7 @@ export function MedicineFormModal({
                   required
                   value={categoryId}
                   onChange={(e) => setCategoryId(e.target.value)}
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 >
                   <option value="">Pilih kategori...</option>
                   {categories.map((c) => (
@@ -307,6 +273,13 @@ export function MedicineFormModal({
                     </option>
                   ))}
                 </select>
+                {onCreateCategory && <div className="mt-2 flex gap-2"><input aria-label="Nama kategori baru" value={categoryName} onChange={(e) => setCategoryName(e.target.value)} placeholder="Kategori baru" className="h-9 min-w-0 flex-1 rounded-control border border-line-input px-2 text-sm" /><button type="button" disabled={creatingCategory || !categoryName.trim()} onClick={async () => { setCreatingCategory(true); try {const category = await onCreateCategory(categoryName.trim()); setCategoryId(category.id); setCategoryName(''); document.getElementById('form-med-cat')?.focus();} catch (error) {setFormError(error instanceof Error ? error.message : 'Kategori gagal disimpan. Periksa namanya lalu coba lagi.');} finally {setCreatingCategory(false);} }} className="rounded-control border border-line-input px-3 text-xs font-semibold">Tambah kategori</button></div>}
+                {onUpdateCategory && categoryId && categoryName.trim() && <button type="button" disabled={creatingCategory} onClick={async () => {
+                  setCreatingCategory(true);
+                  try { await onUpdateCategory(categoryId, categoryName.trim()); setCategoryName(''); document.getElementById('form-med-cat')?.focus(); }
+                  catch (error) {setFormError(error instanceof Error ? error.message : 'Kategori gagal diubah. Periksa nama lalu coba lagi.');}
+                  finally {setCreatingCategory(false);}
+                }} className="mt-2 text-xs font-semibold text-action underline">Ubah nama kategori terpilih</button>}
               </div>
 
               <div>
@@ -320,7 +293,7 @@ export function MedicineFormModal({
                   value={activeIngredient}
                   onChange={(e) => setActiveIngredient(e.target.value)}
                   placeholder="Contoh: Amoxicillin"
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 />
               </div>
 
@@ -332,7 +305,7 @@ export function MedicineFormModal({
                   id="form-med-class"
                   value={classification}
                   onChange={(e) => setClassification(e.target.value as DrugClassification)}
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 >
                   {DRUG_CLASS_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -352,10 +325,10 @@ export function MedicineFormModal({
                   id="form-med-base"
                   type="text"
                   required
-                  value={baseUnit}
+                  disabled={Boolean(initialMedicine)} value={baseUnit}
                   onChange={(e) => setBaseUnit(e.target.value)}
                   placeholder="Contoh: Tablet, Kapsul, Botol"
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 />
               </div>
 
@@ -370,7 +343,7 @@ export function MedicineFormModal({
                   required
                   value={minStockBaseUnit}
                   onChange={(e) => setMinStockBaseUnit(Number(e.target.value))}
-                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs font-mono text-ink text-right placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-control border border-line-input bg-surface px-3 text-xs font-mono text-ink text-right placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-focus/30 focus:outline-none"
                 />
               </div>
             </div>
@@ -382,8 +355,8 @@ export function MedicineFormModal({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-soft">
-                  2. Satuan dan harga jual
+                <h3 className="text-sm font-semibold text-ink-soft">
+                  Satuan dan harga jual
                 </h3>
                 <p className="text-[11px] text-ink-muted">
                   Konversi satuan dasar ke kemasan Strip, Box, atau Botol beserta harga Reguler dan Mitra
@@ -392,22 +365,22 @@ export function MedicineFormModal({
               <button
                 type="button"
                 onClick={handleAddUomRow}
-                className="flex h-8 items-center gap-1 rounded-control bg-mint px-2.5 text-xs font-semibold text-ink hover:bg-mint/80"
+                className="flex h-9 items-center gap-1 rounded-control border border-line-input bg-selected px-3 text-xs font-semibold text-ink hover:bg-hover"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5 text-action" />
                 <span>Tambah kemasan</span>
               </button>
             </div>
 
             <div className="overflow-x-auto rounded-control border border-line">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-line bg-sunken text-ink-muted text-[11px]">
+                <thead className="border-b border-line bg-sunken text-xs text-ink-soft">
                   <tr>
-                    <th className="px-3 py-2">Nama kemasan</th>
-                    <th className="px-3 py-2 text-right">Pengali ke dasar</th>
-                    <th className="px-3 py-2 text-right">Harga reguler</th>
-                    <th className="px-3 py-2 text-right">Harga mitra</th>
-                    <th className="px-2 py-2 text-center w-10"></th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Nama kemasan</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">Pengali ke dasar</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">Harga reguler</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">Harga mitra</th>
+                    <th scope="col" className="w-10 px-2 py-2 text-center"><span className="sr-only">Aksi kemasan</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line bg-surface">
@@ -417,10 +390,11 @@ export function MedicineFormModal({
                         <input
                           type="text"
                           required
+                          aria-label={`Nama kemasan baris ${idx + 1}`}
                           value={uom.unitName}
                           onChange={(e) => handleUpdateUomRow(idx, 'unitName', e.target.value)}
                           placeholder="Misal: Strip"
-                          className="h-8 w-full rounded-control border border-line-input bg-surface px-2 text-xs text-ink focus:border-action focus:outline-none"
+                          className="h-9 w-full rounded-control border border-line-input bg-surface px-2 text-xs text-ink focus:border-action focus:outline-none"
                         />
                       </td>
 
@@ -429,11 +403,12 @@ export function MedicineFormModal({
                           type="number"
                           min={1}
                           required
+                          aria-label={`Pengali ke satuan dasar baris ${idx + 1}`}
                           value={uom.multiplierToBase}
                           onChange={(e) =>
                             handleUpdateUomRow(idx, 'multiplierToBase', Number(e.target.value))
                           }
-                          className="h-8 w-20 rounded-control border border-line-input bg-surface px-2 text-right font-mono text-xs text-ink focus:border-action focus:outline-none"
+                          className="h-9 w-20 rounded-control border border-line-input bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none"
                         />
                       </td>
 
@@ -442,11 +417,12 @@ export function MedicineFormModal({
                           type="number"
                           min={0}
                           required
+                          aria-label={`Harga reguler baris ${idx + 1}`}
                           value={uom.sellingPriceRegular}
                           onChange={(e) =>
                             handleUpdateUomRow(idx, 'sellingPriceRegular', Number(e.target.value))
                           }
-                          className="h-8 w-28 rounded-control border border-line-input bg-surface px-2 text-right font-mono text-xs text-ink focus:border-action focus:outline-none"
+                          className="h-9 w-28 rounded-control border border-line-input bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none"
                         />
                       </td>
 
@@ -455,11 +431,12 @@ export function MedicineFormModal({
                           type="number"
                           min={0}
                           required
+                          aria-label={`Harga mitra baris ${idx + 1}`}
                           value={uom.sellingPricePartner}
                           onChange={(e) =>
                             handleUpdateUomRow(idx, 'sellingPricePartner', Number(e.target.value))
                           }
-                          className="h-8 w-28 rounded-control border border-line-input bg-surface px-2 text-right font-mono text-xs text-ink focus:border-action focus:outline-none"
+                          className="h-9 w-28 rounded-control border border-line-input bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none"
                         />
                       </td>
 
@@ -467,7 +444,7 @@ export function MedicineFormModal({
                         <button
                           type="button"
                           onClick={() => handleRemoveUomRow(idx)}
-                          className="flex h-7 w-7 items-center justify-center rounded-control text-ink-muted hover:bg-danger-soft hover:text-danger-ink"
+                          className="flex h-8 w-8 items-center justify-center rounded-control text-ink-muted hover:bg-danger-soft hover:text-danger-ink"
                           title="Hapus kemasan"
                           aria-label="Hapus kemasan"
                         >
@@ -485,10 +462,10 @@ export function MedicineFormModal({
 
           {/* Bagian 3: Keterangan Berkas Gambar */}
           <div className="space-y-1">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-soft">
-              3. Foto kemasan obat
+            <h3 className="text-sm font-semibold text-ink-soft">
+              Foto kemasan obat
             </h3>
-            <p className="text-[11px] text-ink-muted">
+            <p className="text-xs text-ink-muted">
               Foto kemasan obat dapat diunggah melalui laci inspeksi setelah data obat disimpan (format JPEG, PNG, WEBP maks 5 MB).
             </p>
           </div>
@@ -497,6 +474,7 @@ export function MedicineFormModal({
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
               className="flex h-10 items-center justify-center rounded-control border border-line-input bg-surface px-4 text-xs font-semibold text-ink hover:bg-hover active:bg-selected"
             >
@@ -505,14 +483,14 @@ export function MedicineFormModal({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex h-10 items-center justify-center rounded-control bg-action px-5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-action-hover active:bg-action-press disabled:opacity-50"
+              className="flex h-10 items-center justify-center rounded-control bg-action px-5 text-xs font-semibold text-nav-ink transition-colors hover:bg-action-hover active:bg-action-press disabled:opacity-50"
             >
               {isSubmitting ? 'Menyimpan...' : 'Simpan obat'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 }
 

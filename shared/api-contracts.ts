@@ -19,7 +19,9 @@ export type BatchExpiryStatus = 'ACTIVE' | 'NEAR_EXPIRY' | 'EXPIRED';
 export type PurchaseOrderStatus = 'ISSUED' | 'SENT_EMAIL' | 'RECEIVED';
 
 export const API_ROUTES = {
+  HEALTH: '/api/v1/health',
   AUTH: {
+    CONFIG: '/api/v1/auth/config',
     REGISTER: '/api/v1/auth/register',
     LOGIN: '/api/v1/auth/login',
     REFRESH: '/api/v1/auth/refresh',
@@ -33,6 +35,7 @@ export const API_ROUTES = {
   CATEGORIES: {
     LIST: '/api/v1/categories',
     CREATE: '/api/v1/categories',
+    UPDATE: (id: string) => `/api/v1/categories/${id}`,
   },
   MEDICINES: {
     LIST: '/api/v1/medicines',
@@ -52,6 +55,7 @@ export const API_ROUTES = {
     DETAIL: (id: string) => `/api/v1/invoices/${id}`,
     CREATE: '/api/v1/invoices',
     UPLOAD_SCAN: (id: string) => `/api/v1/invoices/${id}/scan`,
+    VIEW_SCAN: (id: string) => `/api/v1/invoices/${id}/scan`,
   },
   INVENTORY: {
     BATCHES: '/api/v1/inventory/batches',
@@ -70,11 +74,21 @@ export const API_ROUTES = {
   PROCUREMENT: {
     DEFEKTA: '/api/v1/procurement/defekta',
     PURCHASE_ORDERS: '/api/v1/procurement/purchase-orders',
+    PURCHASE_ORDER_DETAIL: (id: string) => `/api/v1/procurement/purchase-orders/${id}`,
+    RESEND_PURCHASE_ORDER: (id: string) => `/api/v1/procurement/purchase-orders/${id}/resend`,
   },
   NOTIFICATIONS: {
     NEAR_EXPIRY_DIGEST: '/api/v1/notifications/near-expiry-digest',
   },
 } as const;
+
+export interface AuthConfigDto {
+  registrationMode: 'demo_open' | 'owner_managed';
+  publicRegistrationEnabled: boolean;
+  isDemoMode: boolean;
+  businessTimezone: 'Asia/Jakarta';
+  businessDate: string;
+}
 
 // ============================================================================
 // 1. AUTH & USER CONTRACTS (US-01)
@@ -208,7 +222,7 @@ export interface BatchStockItemDto {
   expiryStatus: BatchExpiryStatus;
   initialStock: number;
   currentStock: number;
-  costPricePerBaseUnit: string;
+  costPricePerBaseUnit?: string;
 }
 
 export interface StockCardEntryDto {
@@ -236,6 +250,8 @@ export interface CartItemInputDto {
   medicineId: string;
   uomUnitName: string;
   qtyInUom: number;
+  expectedMultiplierToBase?: number;
+  expectedUnitSellingPrice?: number;
 }
 
 export interface FefoBatchSliceDto {
@@ -277,11 +293,51 @@ export interface PreviewFefoRequestDto {
 }
 
 export interface CheckoutSaleRequestDto {
+  idempotencyKey?: string;
+  expectedTotal?: number;
   pricingTier: PricingTier;
   customerName?: string;
   paymentMethod: PaymentMethod;
   amountPaid: number;
   items: CartItemInputDto[];
+}
+
+export interface SaleSummaryDto {
+  id: string;
+  receiptNumber: string;
+  cashierId: string;
+  cashierName: string;
+  pricingTier: PricingTier;
+  customerName: string | null;
+  paymentMethod: PaymentMethod;
+  totalAmount: number;
+  amountPaid: number;
+  changeAmount: number;
+  createdAt: string;
+}
+
+export interface SaleDetailDto extends SaleSummaryDto {
+  items: Array<{
+    id: string;
+    medicineId: string;
+    medicineName: string;
+    medicineSku: string;
+    baseUnit: string;
+    uomUnitName: string;
+    qtyInUom: number;
+    multiplierToBase: number;
+    totalBaseQty: number;
+    unitSellingPrice: number;
+    subtotal: number;
+    batchAllocations: Array<{
+      id: string;
+      batchId: string;
+      batchNumber: string;
+      expiryDate: string;
+      allocatedBaseQty: number;
+      unitCostPrice?: string;
+    }>;
+  }>;
 }
 
 // ============================================================================
@@ -326,6 +382,7 @@ export interface DefektaItemDto {
 }
 
 export interface CreatePurchaseOrderRequestDto {
+  idempotencyKey?: string;
   supplierId: string;
   notes?: string;
   items: Array<{

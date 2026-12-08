@@ -89,8 +89,38 @@ export interface FormatDateOptions {
   shortMonth?: boolean;
 }
 
+const JAKARTA_TIME_ZONE = 'Asia/Jakarta';
+const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+const jakartaIsoFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: JAKARTA_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
+ * Mengembalikan tanggal hari ini dalam zona waktu bisnis Asia/Jakarta (format YYYY-MM-DD).
+ */
+export function getJakartaTodayIso(referenceDate: Date = new Date()): string {
+  return jakartaIsoFormatter.format(referenceDate);
+}
+
+/**
+ * Menambahkan atau mengurangi jumlah hari dari tanggal hari ini di Asia/Jakarta (format YYYY-MM-DD).
+ */
+export function addJakartaDaysIso(daysOffset: number, referenceDate: Date = new Date()): string {
+  const [year, month, day] = getJakartaTodayIso(referenceDate).split('-').map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1, day + Math.trunc(daysOffset)));
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /**
  * Memformat string tanggal ISO atau objek Date ke format tanggal Indonesia.
+ * Tanggal murni YYYY-MM-DD diformat tanpa pergeseran zona waktu UTC.
  */
 export function formatDateId(
   dateInput: string | Date | null | undefined,
@@ -99,16 +129,39 @@ export function formatDateId(
   if (!dateInput) {
     return 'Belum diatur';
   }
+
+  const { includeTime = false, shortMonth = true } = options;
+
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    const dateOnlyMatch = DATE_ONLY_PATTERN.exec(trimmed);
+    if (dateOnlyMatch) {
+      const year = Number(dateOnlyMatch[1]);
+      const month = Number(dateOnlyMatch[2]);
+      const day = Number(dateOnlyMatch[3]);
+      const stableUtcDate = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+      if (Number.isNaN(stableUtcDate.getTime())) {
+        return dateInput;
+      }
+      return stableUtcDate.toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: shortMonth ? 'short' : 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+    }
+  }
+
   const parsed = dateInput instanceof Date ? dateInput : new Date(dateInput);
   if (Number.isNaN(parsed.getTime())) {
     return String(dateInput);
   }
 
-  const { includeTime = false, shortMonth = true } = options;
   const datePart = parsed.toLocaleDateString('id-ID', {
     day: '2-digit',
     month: shortMonth ? 'short' : 'long',
     year: 'numeric',
+    timeZone: JAKARTA_TIME_ZONE,
   });
 
   if (!includeTime) {
@@ -119,26 +172,40 @@ export function formatDateId(
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    timeZone: JAKARTA_TIME_ZONE,
   });
 
   return `${datePart}, ${timePart}`;
 }
 
 /**
- * Menghitung selisih hari dari hari ini menuju tanggal kedaluwarsa.
+ * Menghitung selisih hari dari hari bisnis Asia/Jakarta menuju tanggal kedaluwarsa.
  */
 export function computeDaysUntilExpiry(expiryDate: string | null | undefined): number | null {
   if (!expiryDate) {
     return null;
   }
+  const isoPart = expiryDate.trim().slice(0, 10);
+  const dateOnlyMatch = DATE_ONLY_PATTERN.exec(isoPart);
+  const [todayYear, todayMonth, todayDay] = getJakartaTodayIso().split('-').map(Number);
+  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
+
+  if (dateOnlyMatch) {
+    const targetUtc = Date.UTC(
+      Number(dateOnlyMatch[1]),
+      Number(dateOnlyMatch[2]) - 1,
+      Number(dateOnlyMatch[3]),
+    );
+    return Math.round((targetUtc - todayUtc) / 86400000);
+  }
+
   const target = new Date(expiryDate);
   if (Number.isNaN(target.getTime())) {
     return null;
   }
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  const targetUtc = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
-  return Math.ceil((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+  const [targetYear, targetMonth, targetDay] = getJakartaTodayIso(target).split('-').map(Number);
+  const targetUtc = Date.UTC(targetYear, targetMonth - 1, targetDay);
+  return Math.round((targetUtc - todayUtc) / 86400000);
 }
 
 /**

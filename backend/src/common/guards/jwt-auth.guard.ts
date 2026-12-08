@@ -12,10 +12,9 @@ import { eq } from 'drizzle-orm';
 import { Request } from 'express';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import { users } from '../../db/schema';
+import { jwtSecret } from '../auth-config';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { JwtUserPayload } from '../decorators/current-user.decorator';
-
-const DEFAULT_ACCESS_SECRET = 'raddina_jwt_access_secret_key_2026_pbkk_its';
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -31,7 +30,7 @@ export class JwtAuthGuard implements CanActivate {
     this.jwtService =
       jwtService ??
       new JwtService({
-        secret: process.env.JWT_ACCESS_SECRET || DEFAULT_ACCESS_SECRET,
+        secret: jwtSecret('access'),
       });
   }
 
@@ -62,7 +61,7 @@ export class JwtAuthGuard implements CanActivate {
         sub?: string;
         email?: string;
       }>(token, {
-        secret: process.env.JWT_ACCESS_SECRET || DEFAULT_ACCESS_SECRET,
+        secret: jwtSecret('access'),
       });
     } catch {
       throw new UnauthorizedException(

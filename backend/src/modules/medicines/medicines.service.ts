@@ -16,6 +16,7 @@ import {
   ne,
   or,
   sql,
+  SQL,
 } from 'drizzle-orm';
 import * as fs from 'fs';
 import {
@@ -27,6 +28,7 @@ import {
   PaginatedResponse,
   ParetoClass,
 } from '@shared/api-contracts';
+import { SQL_JAKARTA_TODAY } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   categories,
@@ -52,6 +54,7 @@ export interface ListMedicinesQuery {
   classification?: string;
   paretoClass?: string;
   isActive?: string;
+  stockStatus?: string;
   page?: number;
   limit?: number;
 }
@@ -102,7 +105,7 @@ export class MedicinesService {
     }
 
     const hasBaseMultiplier = uoms.some(
-      (u) => Number(u.multiplierToBase) === 1,
+      (u) => u.multiplierToBase === 1 && u.unitName.trim().toLowerCase() === baseUnit.toLowerCase(),
     );
     if (!hasBaseMultiplier) {
       throw new BadRequestException(
@@ -139,7 +142,7 @@ export class MedicinesService {
         : 20;
     const offset = (page - 1) * limit;
 
-    const conditions: any[] = [];
+    const conditions: Array<SQL | undefined> = [];
 
     if (query.search && query.search.trim().length > 0) {
       const pattern = `%${query.search.trim()}%`;
@@ -210,6 +213,20 @@ export class MedicinesService {
       conditions.push(eq(medicines.isActive, false));
     }
 
+    const activeStock = sql`(SELECT coalesce(sum(mb.current_stock), 0) FROM medicine_batches mb WHERE mb.medicine_id = ${medicines.id} AND mb.expiry_date > ${SQL_JAKARTA_TODAY})`;
+    const stockStatus = query.stockStatus?.trim().toUpperCase();
+    if (stockStatus === 'LOW' || stockStatus === 'LOW_STOCK') {
+      conditions.push(sql`${activeStock} > 0 AND ${activeStock} <= ${medicines.minStockBaseUnit}`);
+    } else if (stockStatus === 'OUT' || stockStatus === 'EMPTY') {
+      conditions.push(sql`${activeStock} = 0`);
+    } else if (stockStatus === 'AVAILABLE') {
+      conditions.push(sql`${activeStock} > 0`);
+    } else if (stockStatus === 'NEAR_ED') {
+      conditions.push(sql`EXISTS (SELECT 1 FROM medicine_batches mb WHERE mb.medicine_id = ${medicines.id} AND mb.current_stock > 0 AND mb.expiry_date > ${SQL_JAKARTA_TODAY} AND mb.expiry_date <= ${SQL_JAKARTA_TODAY} + 90)`);
+    } else if (stockStatus && stockStatus !== 'ALL') {
+      throw new BadRequestException('Filter stok gagal. Status stok tidak dikenal. Pilih ALL, LOW, EMPTY, AVAILABLE, atau NEAR_ED.');
+    }
+
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
     const [{ totalCount }] = await this.db
@@ -258,7 +275,7 @@ export class MedicinesService {
         medicineId: medicineBatches.medicineId,
         currentStock: medicineBatches.currentStock,
         expiryDate: medicineBatches.expiryDate,
-        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int`,
+        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int`,
       })
       .from(medicineBatches)
       .where(inArray(medicineBatches.medicineId, medicineIds))
@@ -325,7 +342,7 @@ export class MedicinesService {
     };
   }
 
-  async findOne(id: string): Promise<MedicineDetailDto> {
+  async findOne(id: string, omitCost = false): Promise<MedicineDetailDto> {
     this.assertValidUuidOrNotFound(id, 'Obat');
 
     const [row] = await this.db
@@ -354,7 +371,7 @@ export class MedicinesService {
       .select({
         batch: medicineBatches,
         supplierName: suppliers.name,
-        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int`,
+        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int`,
       })
       .from(medicineBatches)
       .innerJoin(suppliers, eq(medicineBatches.supplierId, suppliers.id))
@@ -391,7 +408,7 @@ export class MedicinesService {
           expiryStatus,
           initialStock: batch.initialStock,
           currentStock: batch.currentStock,
-          costPricePerBaseUnit: Number(batch.costPricePerBaseUnit).toFixed(4),
+          ...(omitCost ? {} : { costPricePerBaseUnit: Number(batch.costPricePerBaseUnit).toFixed(4) }),
         };
       },
     );
@@ -434,6 +451,9 @@ export class MedicinesService {
     const trimmedIngredient = dto.activeIngredient.trim();
     const trimmedBaseUnit = dto.baseUnit.trim();
 
+    if (![trimmedSku, trimmedName, trimmedIngredient, trimmedBaseUnit].every(Boolean)) {
+      throw new BadRequestException('Penyimpanan obat gagal. SKU, nama, zat aktif, atau satuan hanya berisi spasi. Isi keempat kolom tersebut.');
+    }
     this.validateUomConversions(dto.uomConversions, trimmedBaseUnit);
 
     const [category] = await this.db
@@ -494,103 +514,68 @@ export class MedicinesService {
 
   async update(id: string, dto: UpdateMedicineDto): Promise<MedicineDetailDto> {
     this.assertValidUuidOrNotFound(id, 'Obat');
-
-    const [existing] = await this.db
-      .select()
-      .from(medicines)
-      .where(eq(medicines.id, id))
-      .limit(1);
-
-    if (!existing) {
-      throw new NotFoundException(
-        `Pembaruan obat gagal dilakukan. Obat dengan ID ${id} tidak ditemukan di basis data. Silakan segarkan halaman katalog dan pilih obat yang terdaftar.`,
-      );
-    }
-
-    const targetBaseUnit = dto.baseUnit?.trim() || existing.baseUnit;
-
-    if (dto.uomConversions !== undefined) {
-      this.validateUomConversions(dto.uomConversions, targetBaseUnit);
-    }
-
-    if (dto.categoryId !== undefined) {
-      const [cat] = await this.db
-        .select()
-        .from(categories)
-        .where(eq(categories.id, dto.categoryId))
-        .limit(1);
-
-      if (!cat) {
-        throw new BadRequestException(
-          `Pembaruan obat gagal diproses. Kategori dengan ID ${dto.categoryId} tidak ditemukan di basis data. Silakan pilih kategori obat yang sah.`,
-        );
-      }
-    }
-
-    if (dto.sku !== undefined) {
-      const trimmedSku = dto.sku.trim();
-      const [duplicateSku] = await this.db
-        .select()
-        .from(medicines)
-        .where(and(ilike(medicines.sku, trimmedSku), ne(medicines.id, id)))
-        .limit(1);
-
-      if (duplicateSku) {
-        throw new ConflictException(
-          `Pembaruan obat gagal karena kode SKU duplikat. Kode SKU "${trimmedSku}" sudah dipakai oleh obat "${duplicateSku.name}" (ID ${duplicateSku.id}). Silakan masukkan kode SKU lain.`,
-        );
-      }
-    }
-
     await this.db.transaction(async (tx) => {
-      await tx
-        .update(medicines)
-        .set({
-          sku: dto.sku !== undefined ? dto.sku.trim() : existing.sku,
-          name: dto.name !== undefined ? dto.name.trim() : existing.name,
-          categoryId:
-            dto.categoryId !== undefined ? dto.categoryId : existing.categoryId,
-          activeIngredient:
-            dto.activeIngredient !== undefined
-              ? dto.activeIngredient.trim()
-              : existing.activeIngredient,
-          baseUnit: targetBaseUnit,
-          classification:
-            dto.classification !== undefined
-              ? dto.classification
-              : existing.classification,
-          paretoClass:
-            dto.paretoClass !== undefined
-              ? dto.paretoClass
-              : existing.paretoClass,
-          minStockBaseUnit:
-            dto.minStockBaseUnit !== undefined
-              ? dto.minStockBaseUnit
-              : existing.minStockBaseUnit,
-          isActive:
-            dto.isActive !== undefined ? dto.isActive : existing.isActive,
-          updatedAt: new Date(),
-        })
-        .where(eq(medicines.id, id));
-
+      const [existing] = await tx.select().from(medicines)
+        .where(eq(medicines.id, id)).for('update');
+      if (!existing) {
+        throw new NotFoundException('Pembaruan obat gagal. Obat tidak ditemukan. Segarkan katalog dan pilih obat yang tersedia.');
+      }
+      for (const value of [dto.sku, dto.name, dto.activeIngredient, dto.baseUnit]) {
+        if (value !== undefined && !value.trim()) {
+          throw new BadRequestException('Pembaruan obat gagal. Kolom wajib hanya berisi spasi. Isi SKU, nama, zat aktif, dan satuan dasar dengan teks.');
+        }
+      }
+      const targetBaseUnit = dto.baseUnit?.trim() ?? existing.baseUnit;
+      if (targetBaseUnit !== existing.baseUnit) {
+        const references = await tx.select({
+          hasHistory: sql<boolean>`exists (select 1 from medicine_batches where medicine_id = ${id}) or exists (select 1 from stock_cards where medicine_id = ${id}) or exists (select 1 from pbf_invoice_items where medicine_id = ${id}) or exists (select 1 from sale_items where medicine_id = ${id}) or exists (select 1 from purchase_order_items where medicine_id = ${id})`,
+        }).from(medicines).where(eq(medicines.id, id)).limit(1);
+        if (references[0]?.hasHistory) {
+          throw new ConflictException(`Satuan dasar tidak dapat diubah dari ${existing.baseUnit} menjadi ${targetBaseUnit}. Obat sudah memiliki stok atau riwayat transaksi. Pertahankan satuan dasar dan tambahkan konversi kemasan, atau buat obat baru.`);
+        }
+        const currentUoms = dto.uomConversions ?? await tx.select().from(medicineUomConversions).where(eq(medicineUomConversions.medicineId, id));
+        this.validateUomConversions(currentUoms, targetBaseUnit);
+      }
       if (dto.uomConversions !== undefined) {
-        await tx
-          .delete(medicineUomConversions)
-          .where(eq(medicineUomConversions.medicineId, id));
-
-        const uomValues = dto.uomConversions.map((uom) => ({
+        this.validateUomConversions(dto.uomConversions, targetBaseUnit);
+      }
+      if (dto.categoryId !== undefined) {
+        const [category] = await tx.select().from(categories).where(eq(categories.id, dto.categoryId)).limit(1);
+        if (!category) {
+          throw new BadRequestException('Pembaruan obat gagal. Kategori tidak terdaftar. Pilih kategori yang tersedia.');
+        }
+      }
+      if (dto.sku !== undefined) {
+        const [duplicate] = await tx.select({ id: medicines.id }).from(medicines)
+          .where(and(ilike(medicines.sku, dto.sku.trim()), ne(medicines.id, id))).limit(1);
+        if (duplicate) {
+          throw new ConflictException('Pembaruan obat gagal. SKU telah dipakai obat lain. Gunakan SKU berbeda.');
+        }
+      }
+      await tx.update(medicines).set({
+        sku: dto.sku?.trim() ?? existing.sku,
+        name: dto.name?.trim() ?? existing.name,
+        categoryId: dto.categoryId ?? existing.categoryId,
+        activeIngredient: dto.activeIngredient?.trim() ?? existing.activeIngredient,
+        baseUnit: targetBaseUnit,
+        classification: dto.classification ?? existing.classification,
+        paretoClass: dto.paretoClass ?? existing.paretoClass,
+        minStockBaseUnit: dto.minStockBaseUnit ?? existing.minStockBaseUnit,
+        isActive: dto.isActive ?? existing.isActive,
+        updatedAt: new Date(),
+      }).where(eq(medicines.id, id));
+      if (dto.uomConversions !== undefined) {
+        await tx.delete(medicineUomConversions).where(eq(medicineUomConversions.medicineId, id));
+        await tx.insert(medicineUomConversions).values(dto.uomConversions.map((uom) => ({
           medicineId: id,
           unitName: uom.unitName.trim(),
           multiplierToBase: uom.multiplierToBase,
           sellingPriceRegular: uom.sellingPriceRegular,
           sellingPricePartner: uom.sellingPricePartner,
           barcode: uom.barcode?.trim() || null,
-        }));
-
-        await tx.insert(medicineUomConversions).values(uomValues);
+        })));
       }
     });
-
     return this.findOne(id);
   }
 

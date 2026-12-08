@@ -1,11 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, count, eq, sql } from 'drizzle-orm';
 import { AuthUserDto } from '@shared/api-contracts';
+import { isDateAfterJakartaToday } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import { UserRow, users } from '../../db/schema';
 import { UpdateRoleSipaDto } from './dto/update-role-sipa.dto';
@@ -27,7 +29,9 @@ export class UsersService {
     userId: string,
     dto: UpdateRoleSipaDto,
   ): Promise<AuthUserDto> {
-    const [existingUser] = await this.db
+    return this.db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('staff-role-management', 0))`);
+    const [existingUser] = await tx
       .select()
       .from(users)
       .where(eq(users.id, userId))
@@ -37,6 +41,13 @@ export class UsersService {
       throw new NotFoundException(
         `Pembaruan peran pengguna gagal dilakukan. Pengguna dengan ID ${userId} tidak ditemukan pada basis data Raddina Health Service. Silakan muat ulang daftar pengguna dan pilih staf yang terdaftar.`,
       );
+    }
+
+    if (existingUser.role === 'OWNER' && existingUser.isActive && dto.role !== 'OWNER') {
+      const [owners] = await tx.select({ total: count() }).from(users).where(and(eq(users.role, 'OWNER'), eq(users.isActive, true)));
+      if (owners.total <= 1) {
+        throw new ConflictException('Perubahan peran dibatalkan. Akun ini adalah satu-satunya pemilik aktif. Tetapkan pemilik aktif lain sebelum mengganti peran akun ini.');
+      }
     }
 
     const cleanedNoSipa =
@@ -69,7 +80,7 @@ export class UsersService {
         ? (cleanedSipaExpiry ?? existingUser.sipaExpiryDate)
         : cleanedSipaExpiry;
 
-    const [updatedUser] = await this.db
+    const [updatedUser] = await tx
       .update(users)
       .set({
         role: dto.role,
@@ -81,15 +92,15 @@ export class UsersService {
       .returning();
 
     return this.toAuthUserDto(updatedUser);
+    });
   }
 
   private toAuthUserDto(user: UserRow): AuthUserDto {
-    const todayIso = new Date().toISOString().slice(0, 10);
     const hasNonEmptySipa =
       typeof user.noSipa === 'string' && user.noSipa.trim().length > 0;
     const isNotExpired =
-      Boolean(user.sipaExpiryDate) &&
-      new Date(user.sipaExpiryDate as string) > new Date(todayIso);
+      typeof user.sipaExpiryDate === 'string' &&
+      isDateAfterJakartaToday(user.sipaExpiryDate);
 
     const isSipaActive =
       user.role === 'PHARMACIST' && hasNonEmptySipa && isNotExpired;

@@ -18,7 +18,7 @@ export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @Get()
-  @Roles('OWNER', 'PHARMACIST')
+  @Roles('OWNER')
   async findAll(): Promise<AuthUserDto[]> {
     return this.usersService.findAll();
   }

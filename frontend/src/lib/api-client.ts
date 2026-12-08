@@ -1,10 +1,13 @@
 import {
   API_ROUTES,
+  type AuthConfigDto,
   type AuthTokenResponseDto,
   type AuthUserDto,
   type BatchExpiryStatus,
   type BatchStockItemDto,
   type CheckoutSaleRequestDto,
+  type SaleDetailDto,
+  type SaleSummaryDto,
   type CreateMedicineRequestDto,
   type CreatePbfInvoiceRequestDto,
   type CreatePurchaseOrderRequestDto,
@@ -25,6 +28,7 @@ import {
   type SupplierDto,
   type UpdateUserRoleSipaRequestDto,
 } from '@shared/api-contracts';
+import { isWorstCaseMode } from './worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
 
 export { API_ROUTES };
@@ -99,37 +103,7 @@ export interface PbfInvoiceSummaryDto {
   items?: PbfInvoiceItemDto[];
 }
 
-export interface SaleTransactionDto {
-  id: string;
-  receiptNumber: string;
-  cashierId: string;
-  cashierFullName?: string;
-  pricingTier: 'REGULAR' | 'PARTNER';
-  customerName: string | null;
-  paymentMethod: 'CASH' | 'QRIS' | 'DEBIT';
-  totalAmount: number;
-  amountPaid: number;
-  changeAmount: number;
-  createdAt: string;
-  items?: Array<{
-    id: string;
-    medicineId: string;
-    medicineName?: string;
-    uomUnitName: string;
-    qtyInUom: number;
-    multiplierToBase: number;
-    totalBaseQty: number;
-    unitSellingPrice: number;
-    subtotal: number;
-    allocations?: Array<{
-      batchId: string;
-      batchNumber: string;
-      expiryDate: string;
-      allocatedBaseQty: number;
-      unitCostPriceSnapshot?: string;
-    }>;
-  }>;
-}
+export type SaleTransactionDto = SaleDetailDto;
 
 export interface PurchaseOrderDto {
   id: string;
@@ -294,61 +268,109 @@ export function normalizePaginated<T>(
   };
 }
 
-let activeRefreshPromise: Promise<string | null> | null = null;
+let activeRefresh: { epoch: number; promise: Promise<string | null> } | null = null;
 
-async function attemptSilentRefresh(): Promise<string | null> {
-  if (activeRefreshPromise) {
-    return activeRefreshPromise;
+async function attemptSilentRefresh(
+  expectedEpoch: number,
+  expectedRefreshToken: string | null,
+): Promise<string | null> {
+  if (activeRefresh && activeRefresh.epoch === expectedEpoch) {
+    return activeRefresh.promise;
   }
 
-  const { refreshToken, setSession, clearSession, user } = useAuthStore.getState();
-  if (!refreshToken) {
-    clearSession();
+  const initialState = useAuthStore.getState();
+  if (initialState.sessionEpoch !== expectedEpoch) {
     return null;
   }
 
-  activeRefreshPromise = (async () => {
+  if (
+    !expectedRefreshToken ||
+    !initialState.refreshToken ||
+    initialState.refreshToken !== expectedRefreshToken
+  ) {
+    if (initialState.sessionEpoch === expectedEpoch && !initialState.refreshToken) {
+      initialState.clearSession(expectedEpoch);
+    }
+    return null;
+  }
+
+  let refreshPromise: Promise<string | null> | null = null;
+  refreshPromise = (async () => {
     try {
       const response = await fetch(API_ROUTES.AUTH.REFRESH, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${refreshToken}`,
+          Authorization: `Bearer ${expectedRefreshToken}`,
         },
-        body: JSON.stringify({ refreshToken }),
+        body: JSON.stringify({ refreshToken: expectedRefreshToken }),
       });
 
+      const afterFetchState = useAuthStore.getState();
+      if (
+        afterFetchState.sessionEpoch !== expectedEpoch ||
+        afterFetchState.refreshToken !== expectedRefreshToken
+      ) {
+        return null;
+      }
+
       if (!response.ok) {
-        clearSession();
+        afterFetchState.clearSession(expectedEpoch);
         return null;
       }
 
       const rawJson: unknown = await response.json();
       const tokenPayload = unwrapEnvelope<Partial<AuthTokenResponseDto>>(rawJson);
 
-      if (!tokenPayload?.accessToken) {
-        clearSession();
+      const afterParseState = useAuthStore.getState();
+      if (
+        afterParseState.sessionEpoch !== expectedEpoch ||
+        afterParseState.refreshToken !== expectedRefreshToken
+      ) {
         return null;
       }
 
-      const nextUser = tokenPayload.user ?? user;
-      if (nextUser) {
-        setSession({
-          accessToken: tokenPayload.accessToken,
-          refreshToken: tokenPayload.refreshToken ?? refreshToken,
-          user: nextUser,
-        });
+      if (!tokenPayload?.accessToken) {
+        afterParseState.clearSession(expectedEpoch);
+        return null;
       }
+
+      const nextUser = tokenPayload.user ?? afterParseState.user;
+      if (!nextUser) {
+        afterParseState.clearSession(expectedEpoch);
+        return null;
+      }
+
+      afterParseState.setSession(
+        {
+          accessToken: tokenPayload.accessToken,
+          refreshToken: tokenPayload.refreshToken ?? expectedRefreshToken,
+          user: nextUser,
+        },
+        { preserveEpoch: true, expectedEpoch },
+      );
       return tokenPayload.accessToken;
     } catch {
-      clearSession();
       return null;
     } finally {
-      activeRefreshPromise = null;
+      if (activeRefresh?.promise === refreshPromise) {
+        activeRefresh = null;
+      }
     }
   })();
 
-  return activeRefreshPromise;
+  activeRefresh = { epoch: expectedEpoch, promise: refreshPromise };
+  return refreshPromise;
+}
+
+async function fetchResponse(url: string, init: RequestInit, path: string): Promise<Response> {
+  try { return await fetch(url, init); }
+  catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw new ApiError(0, path === API_ROUTES.SALES.CHECKOUT
+      ? 'Respons pembayaran belum diterima karena koneksi terputus. Periksa riwayat transaksi atau coba lagi dengan upaya pembayaran yang sama.'
+      : 'Server tidak dapat dihubungi. Periksa koneksi dan alamat server, lalu coba lagi.', 'NETWORK_ERROR');
+  }
 }
 
 export async function apiRequest<TResponse = unknown>(
@@ -356,7 +378,14 @@ export async function apiRequest<TResponse = unknown>(
   options: ApiRequestOptions = {},
 ): Promise<TResponse> {
   const { body, params, skipAuth = false, skipRefresh = false, headers, ...restInit } = options;
+  if (isWorstCaseMode() && restInit.method && restInit.method !== 'GET' && !path.includes('/auth/') && path !== API_ROUTES.SALES.PREVIEW_FEFO) {
+    throw new ApiError(403, 'Mode data ekstrem hanya untuk melihat tampilan. Kembali ke data normal sebelum menyimpan perubahan.', 'READ_ONLY_PREVIEW');
+  }
   const url = buildUrlWithParams(path, params);
+
+  const authSnapshot = useAuthStore.getState();
+  const requestEpoch = authSnapshot.sessionEpoch;
+  const expectedRefreshToken = authSnapshot.refreshToken;
 
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const requestHeaders = new Headers(headers);
@@ -366,7 +395,7 @@ export async function apiRequest<TResponse = unknown>(
   }
 
   if (!skipAuth && !requestHeaders.has('Authorization')) {
-    const token = useAuthStore.getState().accessToken;
+    const token = authSnapshot.accessToken;
     if (token) {
       requestHeaders.set('Authorization', `Bearer ${token}`);
     }
@@ -381,11 +410,11 @@ export async function apiRequest<TResponse = unknown>(
           ? body
           : JSON.stringify(body);
 
-  let response = await fetch(url, {
+  let response = await fetchResponse(url, {
     ...restInit,
     headers: requestHeaders,
     body: serializedBody,
-  });
+  }, path);
 
   if (
     response.status === 401 &&
@@ -395,14 +424,16 @@ export async function apiRequest<TResponse = unknown>(
     path !== API_ROUTES.AUTH.REGISTER &&
     path !== API_ROUTES.AUTH.REFRESH
   ) {
-    const refreshedAccessToken = await attemptSilentRefresh();
-    if (refreshedAccessToken) {
-      requestHeaders.set('Authorization', `Bearer ${refreshedAccessToken}`);
-      response = await fetch(url, {
-        ...restInit,
-        headers: requestHeaders,
-        body: serializedBody,
-      });
+    if (useAuthStore.getState().sessionEpoch === requestEpoch) {
+      const refreshedAccessToken = await attemptSilentRefresh(requestEpoch, expectedRefreshToken);
+      if (refreshedAccessToken && useAuthStore.getState().sessionEpoch === requestEpoch) {
+        requestHeaders.set('Authorization', `Bearer ${refreshedAccessToken}`);
+        response = await fetchResponse(url, {
+          ...restInit,
+          headers: requestHeaders,
+          body: serializedBody,
+        }, path);
+      }
     }
   }
 
@@ -468,6 +499,8 @@ export const apiClient = {
 };
 
 export const authApi = {
+  getConfig: () =>
+    apiClient.get<AuthConfigDto>(API_ROUTES.AUTH.CONFIG, undefined, { skipAuth: true }),
   login: (dto: LoginRequestDto) =>
     apiClient.post<AuthTokenResponseDto>(API_ROUTES.AUTH.LOGIN, dto, { skipAuth: true }),
   register: (dto: RegisterRequestDto) =>
@@ -504,6 +537,8 @@ export const categoriesApi = {
   },
   create: (dto: { name: string; description?: string }) =>
     apiClient.post<CategoryDto>(API_ROUTES.CATEGORIES.CREATE, dto),
+  update: (id: string, dto: {name: string; description?: string}) =>
+    apiClient.patch<CategoryDto>(API_ROUTES.CATEGORIES.UPDATE(id), dto),
 };
 
 export interface MedicineFilterParams {
@@ -514,6 +549,7 @@ export interface MedicineFilterParams {
   paretoClass?: ParetoClass | '';
   page?: number;
   limit?: number;
+  stockStatus?: 'ALL' | 'LOW' | 'EMPTY' | 'NEAR_ED';
 }
 
 export const medicinesApi = {
@@ -573,6 +609,71 @@ export const invoicesApi = {
       file,
       'file',
     ),
+  fetchScanBlob: async (invoiceId: string): Promise<{ blobUrl: string; contentType: string }> => {
+    const path = API_ROUTES.INVOICES.VIEW_SCAN(invoiceId);
+    const authSnapshot = useAuthStore.getState();
+    const requestEpoch = authSnapshot.sessionEpoch;
+    const expectedRefreshToken = authSnapshot.refreshToken;
+    const requestHeaders = new Headers();
+    if (authSnapshot.accessToken) {
+      requestHeaders.set('Authorization', `Bearer ${authSnapshot.accessToken}`);
+    }
+
+    let response = await fetchResponse(path, { method: 'GET', headers: requestHeaders }, path);
+
+    if (response.status === 401 && useAuthStore.getState().sessionEpoch === requestEpoch) {
+      const refreshedAccessToken = await attemptSilentRefresh(requestEpoch, expectedRefreshToken);
+      if (refreshedAccessToken && useAuthStore.getState().sessionEpoch === requestEpoch) {
+        requestHeaders.set('Authorization', `Bearer ${refreshedAccessToken}`);
+        response = await fetchResponse(path, { method: 'GET', headers: requestHeaders }, path);
+      }
+    }
+
+    if (!response.ok) {
+      const contentType = response.headers.get('content-type') ?? '';
+      const parsedPayload: unknown = contentType.includes('application/json')
+        ? await response.json().catch(() => null)
+        : await response.text().catch(() => null);
+      const extracted = extractMessageFromErrorPayload(response.status, parsedPayload);
+
+      if (response.status === 403) {
+        const hasServerMsg =
+          parsedPayload &&
+          typeof parsedPayload === 'object' &&
+          typeof (parsedPayload as Record<string, unknown>).message === 'string';
+        throw new ApiError(
+          403,
+          hasServerMsg
+            ? extracted.message
+            : 'Akses pindai faktur dibatasi (HTTP 403). Hanya Apoteker dan Pemilik apotek yang berizin membuka berkas ini.',
+          extracted.errorCode,
+          extracted.details,
+        );
+      }
+
+      if (response.status === 404) {
+        const hasServerMsg =
+          parsedPayload &&
+          typeof parsedPayload === 'object' &&
+          typeof (parsedPayload as Record<string, unknown>).message === 'string';
+        throw new ApiError(
+          404,
+          hasServerMsg
+            ? extracted.message
+            : 'Berkas pindai faktur tidak ditemukan di server (HTTP 404). Unggah ulang pindai dari detail faktur.',
+          extracted.errorCode,
+          extracted.details,
+        );
+      }
+
+      throw new ApiError(response.status, extracted.message, extracted.errorCode, extracted.details);
+    }
+
+    const blob = await response.blob();
+    const contentType = response.headers.get('content-type') || blob.type || 'application/octet-stream';
+    const blobUrl = URL.createObjectURL(blob);
+    return { blobUrl, contentType };
+  },
 };
 
 export const inventoryApi = {
@@ -598,6 +699,9 @@ export const inventoryApi = {
     medicineId?: string;
     batchId?: string;
     movementType?: StockMovementType | '';
+    search?: string;
+    dateFrom?: string;
+    dateTo?: string;
     page?: number;
     limit?: number;
   }): Promise<PaginatedResponse<StockCardEntryDto>> => {
@@ -618,7 +722,7 @@ export const salesApi = {
     apiClient.post<SaleTransactionDto>(API_ROUTES.SALES.CHECKOUT, dto),
   list: async (params?: { page?: number; limit?: number }) => {
     const res = await apiClient.get<
-      PaginatedResponse<SaleTransactionDto> | SaleTransactionDto[]
+      PaginatedResponse<SaleSummaryDto> | SaleSummaryDto[]
     >(API_ROUTES.SALES.LIST, params);
     return normalizePaginated(res, params?.page ?? 1, params?.limit ?? 20);
   },
@@ -637,7 +741,7 @@ export const analyticsApi = {
     apiClient.post<
       | ParetoItemAnalyticsDto[]
       | { items: ParetoItemAnalyticsDto[]; updatedCount?: number; totalRevenue?: number }
-    >(API_ROUTES.ANALYTICS.RECALCULATE_PARETO, body ?? {}),
+    >(API_ROUTES.ANALYTICS.RECALCULATE_PARETO, {}, { params: { days: body?.days ?? 90 } }),
 };
 
 export const procurementApi = {
@@ -653,8 +757,12 @@ export const procurementApi = {
     >(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, params);
     return normalizePaginated(res, params?.page ?? 1, params?.limit ?? 20);
   },
+  retryEmail: (id: string) => apiClient.post<PurchaseOrderDto>(API_ROUTES.PROCUREMENT.RESEND_PURCHASE_ORDER(id)),
   createPurchaseOrder: (dto: CreatePurchaseOrderRequestDto) =>
-    apiClient.post<PurchaseOrderDto>(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, dto),
+    apiClient.post<PurchaseOrderDto>(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, {
+      ...dto,
+      ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
+    }),
 };
 
 export const notificationsApi = {

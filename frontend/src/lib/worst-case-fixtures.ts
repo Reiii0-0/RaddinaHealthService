@@ -18,7 +18,7 @@ const WORST_CASE_EVENT = 'rhs:worst-case-change';
  * Membaca parameter URL ?data=worst terlebih dahulu, lalu fallback ke localStorage.
  */
 export function isWorstCaseMode(): boolean {
-  if (typeof window === 'undefined') {
+  if (!import.meta.env.DEV || typeof window === 'undefined') {
     return false;
   }
   const params = new URLSearchParams(window.location.search);

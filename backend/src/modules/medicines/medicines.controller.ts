@@ -16,6 +16,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { MedicineSummaryDto, PaginatedResponse } from '@shared/api-contracts';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { CurrentUser, JwtUserPayload } from '../../common/decorators/current-user.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import {
@@ -43,6 +44,7 @@ export class MedicinesController {
     @Query('classification') classification?: string,
     @Query('paretoClass') paretoClass?: string,
     @Query('isActive') isActive?: string,
+    @Query('stockStatus') stockStatus?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ): Promise<PaginatedResponse<MedicineSummaryDto>> {
@@ -53,14 +55,15 @@ export class MedicinesController {
       classification,
       paretoClass,
       isActive,
+      stockStatus,
       page,
       limit,
     });
   }
 
   @Get(':id')
-  async findOne(@Param('id') id: string): Promise<MedicineDetailDto> {
-    return this.medicinesService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user: JwtUserPayload): Promise<MedicineDetailDto> {
+    return this.medicinesService.findOne(id, user.role === 'CASHIER');
   }
 
   @Post()

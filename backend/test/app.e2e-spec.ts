@@ -4,7 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/main';
-import { resetAndSeedDatabase, closeDatabasePool } from './helpers/test-db.helper';
+import { resetAndSeedDatabase, closeDatabasePool, assertTestDatabase } from './helpers/test-db.helper';
 import { db } from '../src/db';
 import { categories, medicines, suppliers, medicineBatches, stockCards } from '../src/db/schema';
 import { eq } from 'drizzle-orm';
@@ -24,6 +24,20 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
   let seededPamolId: string;
 
   beforeAll(async () => {
+    assertTestDatabase();
+    // 3. Inisialisasi NestJS TestingModule dan konfigurasi Express App
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    const expressApp = moduleFixture.createNestApplication<NestExpressApplication>();
+    await configureApp(expressApp);
+    app = expressApp;
+    await app.init();
+
+  });
+
+  beforeEach(async () => {
     // 1. Reset dan inisialisasi basis data idempoten
     await resetAndSeedDatabase();
 
@@ -41,16 +55,6 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
       if (med.sku === 'MED-AMX-500') seededAmoxsanId = med.id;
       if (med.sku === 'MED-PCM-500') seededPamolId = med.id;
     }
-
-    // 3. Inisialisasi NestJS TestingModule dan konfigurasi Express App
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    const expressApp = moduleFixture.createNestApplication<NestExpressApplication>();
-    await configureApp(expressApp);
-    app = expressApp;
-    await app.init();
 
     // 4. Siapkan token autentikasi awal untuk masing-masing peran
     const ownerLoginRes = await request(app.getHttpServer())
@@ -88,6 +92,14 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
   describe('US-01: Autentikasi, RBAC, dan Validasi Lisensi SIPA', () => {
     let newlyRegisteredCashierId: string;
     let newlyRegisteredCashierEmail: string;
+
+    beforeEach(async () => {
+      newlyRegisteredCashierEmail = `fixture.cashier.${Date.now()}@raddina.id`;
+      const fixture = await request(app.getHttpServer()).post('/api/v1/auth/register').send({
+        email: newlyRegisteredCashierEmail, password: 'RaddinaKasirBaru123!', fullName: 'Kasir Fixture',
+      }).expect(HttpStatus.CREATED);
+      newlyRegisteredCashierId = fixture.body.user.id;
+    });
 
     it('US-01 Skenario 1: Registrasi publik berhasil (201 Created) dan peran otomatis terkunci sebagai CASHIER', async () => {
       newlyRegisteredCashierEmail = `kasir.baru.${Date.now()}@raddina.id`;
@@ -238,6 +250,8 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
 
   describe('US-02: Master Obat, Konversi Multi-UOM, dan Validasi Berkas', () => {
     let createdMedicineId: string;
+
+    beforeEach(() => { createdMedicineId = seededSanmolId; });
 
     it('US-02 Skenario 8: Pembuatan master obat baru dengan konversi Multi-UOM oleh Apoteker berhasil (201 Created)', async () => {
       const newSku = `MED-IBU-${Date.now().toString().slice(-4)}`;
@@ -771,7 +785,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
     it('Skenario 26: Kueri audit daftar batch dan riwayat mutasi kartu stok dengan paginasi berhasil (200 OK)', async () => {
       const batchesRes = await request(app.getHttpServer())
         .get('/api/v1/inventory/batches')
-        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Authorization', `Bearer ${pharmacistToken}`)
         .expect(HttpStatus.OK);
 
       expect(Array.isArray(batchesRes.body)).toBe(true);
@@ -779,13 +793,17 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
 
       const stockCardsRes = await request(app.getHttpServer())
         .get('/api/v1/inventory/stock-cards?limit=10')
-        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Authorization', `Bearer ${pharmacistToken}`)
         .expect(HttpStatus.OK);
 
       expect(stockCardsRes.body).toHaveProperty('items');
       expect(Array.isArray(stockCardsRes.body.items)).toBe(true);
       expect(stockCardsRes.body.meta).toBeDefined();
       expect(stockCardsRes.body.meta.limit).toBe(10);
+      for (const path of ['/inventory/batches', '/inventory/stock-cards']) {
+        await request(app.getHttpServer()).get(`/api/v1${path}`)
+          .set('Authorization', `Bearer ${cashierToken}`).expect(HttpStatus.FORBIDDEN);
+      }
     });
 
     it('Skenario 27: Uji Balapan Konkurensi FEFO Atomik — Dua transaksi checkout kasir simultan memperebutkan sisa stok tanpa terjadi overselling', async () => {
@@ -842,7 +860,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
       expect(pamolBatch.currentStock).toBeGreaterThanOrEqual(0);
     });
 
-    it('Skenario 28: Profil pengguna terautentikasi (GET /api/v1/auth/me) dan daftar pengguna oleh Apoteker (GET /api/v1/users) berhasil (200 OK)', async () => {
+    it('Skenario 28: Profil pengguna terautentikasi (GET /api/v1/auth/me) dan daftar pengguna oleh Pemilik (GET /api/v1/users) berhasil (200 OK)', async () => {
       const meRes = await request(app.getHttpServer())
         .get('/api/v1/auth/me')
         .set('Authorization', `Bearer ${pharmacistToken}`)
@@ -853,11 +871,13 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
 
       const usersRes = await request(app.getHttpServer())
         .get('/api/v1/users')
-        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
         .expect(HttpStatus.OK);
 
       expect(Array.isArray(usersRes.body)).toBe(true);
       expect(usersRes.body.length).toBeGreaterThanOrEqual(4);
+      await request(app.getHttpServer()).get('/api/v1/users')
+        .set('Authorization', `Bearer ${pharmacistToken}`).expect(HttpStatus.FORBIDDEN);
     });
 
     it('Skenario 29: Manajemen Kategori Obat — Apoteker membuat kategori baru dan membaca daftar kategori (201 & 200 OK)', async () => {
@@ -962,6 +982,10 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
     });
 
     it('Skenario 33: Kueri daftar pesanan dan detail Purchase Order (GET /procurement/purchase-orders) berhasil (200 OK)', async () => {
+      await request(app.getHttpServer()).post('/api/v1/procurement/purchase-orders')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .send({ supplierId: seededSupplierId, items: [{ medicineId: seededSanmolId, orderedBaseQty: 10 }] })
+        .expect(HttpStatus.CREATED);
       const listPoRes = await request(app.getHttpServer())
         .get('/api/v1/procurement/purchase-orders')
         .set('Authorization', `Bearer ${pharmacistToken}`)

@@ -7,7 +7,12 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { AuthTokenResponseDto, AuthUserDto } from '@shared/api-contracts';
+import { Throttle } from '@nestjs/throttler';
+import {
+  AuthConfigDto,
+  AuthTokenResponseDto,
+  AuthUserDto,
+} from '@shared/api-contracts';
 import {
   CurrentUser,
   JwtAuthGuard,
@@ -24,6 +29,14 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Public()
+  @Get('config')
+  @HttpCode(HttpStatus.OK)
+  getAuthConfig(): AuthConfigDto {
+    return this.authService.getAuthConfig();
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
   async register(@Body() dto: RegisterDto): Promise<AuthTokenResponseDto> {
@@ -31,6 +44,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto): Promise<AuthTokenResponseDto> {
@@ -38,6 +52,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   async refresh(@Body() dto: RefreshDto): Promise<AuthTokenResponseDto> {

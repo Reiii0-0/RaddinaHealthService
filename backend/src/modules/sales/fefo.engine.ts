@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   NotFoundException,
@@ -10,6 +11,7 @@ import {
   FefoItemPreviewDto,
   PricingTier,
 } from '@shared/api-contracts';
+import { SQL_JAKARTA_TODAY } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   medicineBatches,
@@ -136,6 +138,9 @@ export class FefoEngine {
 
     const requiredBaseQty = item.qtyInUom * multiplier;
     const subtotal = sellingPrice * item.qtyInUom;
+    if (!Number.isSafeInteger(requiredBaseQty) || requiredBaseQty > 2147483647 || !Number.isSafeInteger(subtotal)) {
+      throw new BadRequestException('Konversi keranjang gagal. Jumlah satuan dasar atau subtotal melampaui batas penyimpanan. Kurangi kuantitas pembelian.');
+    }
 
     return {
       medicineId: med.id,
@@ -195,7 +200,7 @@ export class FefoEngine {
           and(
             eq(medicineBatches.medicineId, cand.medicineId),
             gt(medicineBatches.currentStock, 0),
-            sql`${medicineBatches.expiryDate}::date > CURRENT_DATE`,
+            sql`${medicineBatches.expiryDate}::date > ${SQL_JAKARTA_TODAY}`,
           ),
         );
 
@@ -221,27 +226,32 @@ export class FefoEngine {
     executor: DrizzleDB | DatabaseTransaction,
     item: CartItemDto,
     pricingTier: PricingTier,
+    reservedByBatch = new Map<string, number>(),
   ): Promise<FefoItemPreviewDto> {
     const resolved = await this.resolveCartItem(executor, item, pricingTier);
 
-    // Kueri kandidat batch layak jual FEFO: expiryDate > CURRENT_DATE & currentStock > 0
+    // Kueri kandidat batch layak jual FEFO: expiryDate > hari bisnis Asia/Jakarta & currentStock > 0
     const candidateBatches = await executor
       .select({
         id: medicineBatches.id,
         batchNumber: medicineBatches.batchNumber,
         expiryDate: medicineBatches.expiryDate,
         currentStock: medicineBatches.currentStock,
-        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int`,
+        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int`,
       })
       .from(medicineBatches)
       .where(
         and(
           eq(medicineBatches.medicineId, resolved.medicineId),
           gt(medicineBatches.currentStock, 0),
-          sql`${medicineBatches.expiryDate}::date > CURRENT_DATE`,
+          sql`${medicineBatches.expiryDate}::date > ${SQL_JAKARTA_TODAY}`,
         ),
       )
-      .orderBy(asc(medicineBatches.expiryDate), asc(medicineBatches.createdAt));
+      .orderBy(asc(medicineBatches.expiryDate), asc(medicineBatches.createdAt), asc(medicineBatches.id));
+
+    for (const batch of candidateBatches) {
+      batch.currentStock = Math.max(0, batch.currentStock - (reservedByBatch.get(batch.id) ?? 0));
+    }
 
     let totalAvailableActiveStock = 0;
     for (const b of candidateBatches) {
@@ -262,6 +272,8 @@ export class FefoEngine {
         break;
       }
       const allocated = Math.min(remainingNeeded, b.currentStock);
+      if (allocated === 0) continue;
+      reservedByBatch.set(b.id, (reservedByBatch.get(b.id) ?? 0) + allocated);
       allocations.push({
         batchId: b.id,
         batchNumber: b.batchNumber,
@@ -324,10 +336,10 @@ export class FefoEngine {
         and(
           eq(medicineBatches.medicineId, resolved.medicineId),
           gt(medicineBatches.currentStock, 0),
-          sql`${medicineBatches.expiryDate}::date > CURRENT_DATE`,
+          sql`${medicineBatches.expiryDate}::date > ${SQL_JAKARTA_TODAY}`,
         ),
       )
-      .orderBy(asc(medicineBatches.expiryDate), asc(medicineBatches.createdAt))
+      .orderBy(asc(medicineBatches.expiryDate), asc(medicineBatches.createdAt), asc(medicineBatches.id))
       .for('update');
 
     let totalAvailableActiveStock = 0;

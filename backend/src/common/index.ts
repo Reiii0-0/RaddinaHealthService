@@ -6,3 +6,4 @@ export * from './guards/roles.guard';
 export * from './guards/active-sipa.guard';
 export * from './pipes/file-signature-validation.pipe';
 export * from './filters/all-exceptions.filter';
+export * from './timezone';

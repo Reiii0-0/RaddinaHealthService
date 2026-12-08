@@ -42,7 +42,7 @@ export function FileDropzone({
   currentFileUrl,
   isUploading = false,
   onUploadFile,
-  submitButtonLabel = 'Unggah Berkas ke Server',
+  submitButtonLabel = 'Unggah berkas',
   className = '',
 }: FileDropzoneProps) {
   const inputId = useId();
@@ -62,14 +62,14 @@ export function FileDropzone({
 
     if (file.size > maxSizeBytes) {
       const maxMb = (maxSizeBytes / (1024 * 1024)).toFixed(0);
-      return `Ukuran berkas "${file.name}" mencapai ${formatFileSize(file.size)}, melebihi batas maksimal ${maxMb} MB. Kompres berkas terlebih dahulu, atau centang opsi "Lewati validasi klien" di bawah untuk menguji penolakan HTTP 413 dari server.`;
+      return `Ukuran berkas "${file.name}" mencapai ${formatFileSize(file.size)}, melebihi batas maksimal ${maxMb} MB. Kompres berkas menjadi di bawah batas tersebut, lalu pilih kembali berkasnya.`;
     }
 
     if (acceptMimeTypes.length > 0 && !acceptMimeTypes.includes(file.type)) {
       const allowedList = acceptMimeTypes
         .map((m) => m.replace('image/', '').replace('application/', '').toUpperCase())
         .join(', ');
-      return `Tipe berkas "${file.type || 'tidak dikenal'}" tidak diizinkan oleh validasi klien. Pilih berkas berformat ${allowedList}, atau centang "Lewati validasi klien" untuk menguji penolakan HTTP 400 dari server.`;
+      return `Tipe berkas "${file.type || 'tidak dikenal'}" tidak didukung. Pilih berkas berformat ${allowedList}, lalu unggah kembali.`;
     }
 
     return null;
@@ -153,7 +153,7 @@ export function FileDropzone({
   return (
     <div className={`space-y-3 ${className}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor={inputId} className="text-xs font-semibold text-[#0F172A]">
+        <label htmlFor={inputId} className="text-xs font-semibold text-ink">
           {label}
         </label>
         {currentFileUrl && (
@@ -161,14 +161,14 @@ export function FileDropzone({
             href={currentFileUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#0F766E] underline hover:text-[#115E59]"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-action underline underline-offset-2 hover:text-action-hover"
           >
             {includesPdf ? (
               <FileText className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             ) : (
               <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             )}
-            <span>Lihat Berkas Tersimpan</span>
+            <span>Lihat berkas tersimpan</span>
           </a>
         )}
       </div>
@@ -185,10 +185,10 @@ export function FileDropzone({
           const droppedFile = e.dataTransfer.files?.[0] ?? null;
           handleSelectFile(droppedFile);
         }}
-        className={`rounded-xl border border-dashed p-4 transition-colors ${
+        className={`rounded-panel border border-dashed p-4 transition-colors ${
           isDragging
-            ? 'border-[#0F766E] bg-[#ECFDF5]'
-            : 'border-[#DCE3E0] bg-[#F4F6F5] hover:border-[#94A3B8]'
+            ? 'border-action bg-selected'
+            : 'border-line-input bg-canvas hover:bg-hover'
         }`}
       >
         <input
@@ -201,31 +201,31 @@ export function FileDropzone({
         />
 
         <div className="flex flex-col items-center justify-center gap-2 text-center">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#DCE3E0] bg-[#FFFFFF] text-[#0F766E]">
+          <div className="flex h-9 w-9 items-center justify-center rounded-control border border-line bg-surface text-action">
             <Upload className="h-4 w-4" strokeWidth={1.75} />
           </div>
-          <div className="space-y-0.5">
-            <p className="text-xs font-medium text-[#0F172A]">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-ink">
               Tarik dan lepaskan berkas ke area ini, atau{' '}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="font-semibold text-[#0F766E] underline hover:text-[#115E59]"
+                className="font-semibold text-action underline underline-offset-2 hover:text-action-hover"
               >
                 pilih berkas dari perangkat
               </button>
             </p>
-            <p className="text-[11px] text-[#475569]">{helperText}</p>
+            <p className="text-xs text-ink-soft">{helperText}</p>
           </div>
         </div>
 
         {selectedFile && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#DCE3E0] bg-[#FFFFFF] px-3 py-2">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold text-[#0F172A]" title={selectedFile.name}>
+              <p className="truncate text-xs font-semibold text-ink" title={selectedFile.name}>
                 {selectedFile.name}
               </p>
-              <p className="tabular-nums text-[11px] text-[#475569]">
+              <p className="tabular-nums text-xs text-ink-soft">
                 Ukuran: {formatFileSize(selectedFile.size)} · Tipe:{' '}
                 {selectedFile.type || 'application/octet-stream'}
               </p>
@@ -240,73 +240,75 @@ export function FileDropzone({
                   }
                 }}
                 disabled={isUploading}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#DCE3E0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#E2E8F0] disabled:opacity-50"
+                className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover disabled:opacity-50"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Batal Pilih</span>
+                <span>Batal pilih</span>
               </button>
               <button
                 type="button"
                 onClick={handleSubmitUpload}
                 disabled={isUploading || (Boolean(validationError) && !bypassClientCheck)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-3 py-1.5 text-xs font-semibold text-[#FFFFFF] hover:bg-[#115E59] disabled:opacity-50"
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-control bg-action px-3.5 py-1.5 text-xs font-semibold text-nav-ink hover:bg-action-hover active:bg-action-press disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>{isUploading ? 'Mengunggah Berkas...' : submitButtonLabel}</span>
+                <span>{isUploading ? 'Mengunggah berkas...' : submitButtonLabel}</span>
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Opsi Bypass Validasi Klien untuk Demonstrasi Rubrik Bab 2.3.8 (HTTP 400 vs HTTP 413) */}
-      <div className="rounded-xl border border-[#DCE3E0] bg-[#FFFFFF] px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label
-            htmlFor={bypassId}
-            className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#334155]"
-          >
-            <input
-              id={bypassId}
-              type="checkbox"
-              checked={bypassClientCheck}
-              onChange={(e) => handleToggleBypass(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#94A3B8] text-[#0F766E] focus:ring-[#0F766E]"
-            />
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#D97706]" strokeWidth={1.75} />
-            <span>
-              Lewati validasi klien (Uji penolakan server HTTP 400 Magic-Bytes &amp; HTTP 413 Multer
-              &gt; 5 MB)
-            </span>
-          </label>
+      {/* Opsi Bypass Validasi Klien untuk Pengujian Dev (HTTP 400 vs HTTP 413) */}
+      {import.meta.env.DEV && new URLSearchParams(window.location.search).get('uploadTest') === '1' && (
+        <div className="rounded-control border border-line bg-surface px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor={bypassId}
+              className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink"
+            >
+              <input
+                id={bypassId}
+                type="checkbox"
+                checked={bypassClientCheck}
+                onChange={(e) => handleToggleBypass(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-line-input text-action focus:ring-action"
+              />
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warn-ink" strokeWidth={1.75} />
+              <span>
+                Lewati validasi klien (uji penolakan server HTTP 400 Magic-Bytes &amp; HTTP 413 Multer
+                &gt; 5 MB)
+              </span>
+            </label>
 
-          {bypassClientCheck && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleSimulateInvalidMagicBytes400}
-                className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1 text-[11px] font-semibold text-[#991B1B] hover:bg-[#FEE2E2]"
-              >
-                Siapkan Berkas .EXE Palsu (Uji 400)
-              </button>
-              <button
-                type="button"
-                onClick={handleSimulateOversized413}
-                className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
-              >
-                Siapkan Berkas 6 MB (Uji 413)
-              </button>
-            </div>
-          )}
+            {bypassClientCheck && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleSimulateInvalidMagicBytes400}
+                  className="rounded-control border border-danger bg-danger-soft px-2.5 py-1 text-xs font-semibold text-danger-ink hover:opacity-90"
+                >
+                  Siapkan berkas .EXE palsu (uji 400)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSimulateOversized413}
+                  className="rounded-control border border-warn-line bg-cream px-2.5 py-1 text-xs font-semibold text-warn-ink hover:opacity-90"
+                >
+                  Siapkan berkas 6 MB (uji 413)
+                </button>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {validationError && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+          className="flex items-start gap-2 rounded-control border border-danger bg-danger-soft px-3.5 py-2.5 text-xs text-danger-ink"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" strokeWidth={1.75} />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger-ink" strokeWidth={1.75} />
           <p className="leading-relaxed">{validationError}</p>
         </div>
       )}
@@ -314,9 +316,9 @@ export function FileDropzone({
       {serverSuccess && (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs text-[#065F46]"
+          className="flex items-start gap-2 rounded-control border border-line-input bg-selected px-3.5 py-2.5 text-xs text-ink"
         >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#059669]" strokeWidth={1.75} />
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-action" strokeWidth={1.75} />
           <p className="leading-relaxed">{serverSuccess}</p>
         </div>
       )}

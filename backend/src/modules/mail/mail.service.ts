@@ -2,6 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { BatchStockItemDto } from '@shared/api-contracts';
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    switch (char) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      default: return '&#39;';
+    }
+  });
+}
+
 export interface PurchaseOrderEmailPayload {
   id: string;
   spNumber: string;
@@ -33,7 +45,7 @@ export class MailService {
   private transporter: nodemailer.Transporter;
 
   constructor() {
-    const host = process.env.SMTP_HOST || 'localhost';
+    const host = process.env.SMTP_HOST || '127.0.0.1';
     const port = Number(process.env.SMTP_PORT || 1025);
     const user = process.env.SMTP_USER || undefined;
     const pass = process.env.SMTP_PASS || undefined;
@@ -41,7 +53,10 @@ export class MailService {
     this.transporter = nodemailer.createTransport({
       host,
       port,
-      secure: false,
+      secure: process.env.SMTP_SECURE === 'true' || port === 465,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: user && pass ? { user, pass } : undefined,
     });
   }
@@ -78,11 +93,11 @@ export class MailService {
           <tr style="border-bottom: 1px solid #E2E8F0;">
             <td style="padding: 10px 12px; font-size: 13px; color: #334155; text-align: center;">${idx + 1}</td>
             <td style="padding: 10px 12px; font-size: 13px; color: #0F172A; font-weight: 600;">
-              ${item.medicineName}
-              <div style="font-size: 11px; color: #64748B; font-weight: 400;">Zat Aktif: ${item.activeIngredient} | SKU: ${item.medicineSku}</div>
+              ${escapeHtml(item.medicineName)}
+              <div style="font-size: 11px; color: #64748B; font-weight: 400;">Zat Aktif: ${escapeHtml(item.activeIngredient)} | SKU: ${escapeHtml(item.medicineSku)}</div>
             </td>
             <td style="padding: 10px 12px; font-size: 13px; color: #0F172A; text-align: right; font-family: monospace; font-weight: 600;">
-              ${item.orderedBaseQty.toLocaleString('id-ID')} ${item.baseUnit}
+              ${item.orderedBaseQty.toLocaleString('id-ID')} ${escapeHtml(item.baseUnit)}
             </td>
             <td style="padding: 10px 12px; font-size: 13px; color: #334155; text-align: right; font-family: monospace;">
               ${formattedUnitCost}
@@ -127,8 +142,8 @@ export class MailService {
           </td>
           <td style="width: 50%; vertical-align: top; padding-left: 16px; border-left: 1px solid #E2E8F0;">
             <div style="color: #64748B; font-size: 11px; text-transform: uppercase; font-weight: 600;">Apoteker Penanggung Jawab (APJ)</div>
-            <div style="font-size: 14px; font-weight: 700; color: #0F172A; margin-top: 2px;">${po.pharmacistName}</div>
-            <div style="color: #0F766E; font-size: 12px; font-family: monospace; font-weight: 600; margin-top: 2px;">SIPA: ${po.pharmacistSipaSnapshot}</div>
+            <div style="font-size: 14px; font-weight: 700; color: #0F172A; margin-top: 2px;">${escapeHtml(po.pharmacistName)}</div>
+            <div style="color: #0F766E; font-size: 12px; font-family: monospace; font-weight: 600; margin-top: 2px;">SIPA: ${escapeHtml(po.pharmacistSipaSnapshot)}</div>
           </td>
         </tr>
       </table>
@@ -136,8 +151,8 @@ export class MailService {
       <!-- Informasi Pemasok PBF -->
       <div style="background-color: #F1F5F9; border-radius: 6px; padding: 14px 18px; margin-bottom: 24px;">
         <div style="font-size: 11px; color: #64748B; text-transform: uppercase; font-weight: 600;">Tujuan Pesanan (PBF)</div>
-        <div style="font-size: 15px; font-weight: 700; color: #0F172A; margin-top: 2px;">${po.supplierName}</div>
-        <div style="font-size: 12px; color: #475569; margin-top: 4px;">Alamat: ${po.supplierAddress} | Telepon: ${po.supplierPhone}</div>
+        <div style="font-size: 15px; font-weight: 700; color: #0F172A; margin-top: 2px;">${escapeHtml(po.supplierName)}</div>
+        <div style="font-size: 12px; color: #475569; margin-top: 4px;">Alamat: ${escapeHtml(po.supplierAddress)} | Telepon: ${escapeHtml(po.supplierPhone)}</div>
       </div>
 
       <!-- Tabel Daftar Item Obat -->
@@ -165,7 +180,7 @@ export class MailService {
       ${
         po.notes
           ? `<div style="margin-bottom: 24px; padding: 12px 16px; background-color: #FFFBEB; border: 1px solid #FDE68A; border-radius: 6px; font-size: 12px; color: #92400E;">
-              <strong>Catatan Pemesanan:</strong> ${po.notes}
+              <strong>Catatan Pemesanan:</strong> ${escapeHtml(po.notes)}
              </div>`
           : ''
       }
@@ -225,16 +240,16 @@ export class MailService {
           <tr style="border-bottom: 1px solid #E2E8F0;">
             <td style="padding: 10px 12px; font-size: 12px; text-align: center; color: #475569;">${idx + 1}</td>
             <td style="padding: 10px 12px; font-size: 13px; color: #0F172A; font-weight: 600;">
-              ${b.medicineName}
-              <div style="font-size: 11px; color: #64748B;">SKU: ${b.medicineSku} | Pemasok: ${b.supplierName}</div>
+              ${escapeHtml(b.medicineName)}
+              <div style="font-size: 11px; color: #64748B;">SKU: ${escapeHtml(b.medicineSku)} | Pemasok: ${escapeHtml(b.supplierName)}</div>
             </td>
-            <td style="padding: 10px 12px; font-size: 13px; color: #334155; font-family: monospace;">${b.batchNumber}</td>
-            <td style="padding: 10px 12px; font-size: 13px; color: #0F172A; text-align: center; font-family: monospace;">${b.expiryDate}</td>
+            <td style="padding: 10px 12px; font-size: 13px; color: #334155; font-family: monospace;">${escapeHtml(b.batchNumber)}</td>
+            <td style="padding: 10px 12px; font-size: 13px; color: #0F172A; text-align: center; font-family: monospace;">${escapeHtml(b.expiryDate)}</td>
             <td style="padding: 10px 12px; font-size: 13px; text-align: center; font-weight: 700; color: ${urgencyColor}; font-family: monospace;">
               ${days} hari
             </td>
             <td style="padding: 10px 12px; font-size: 13px; text-align: right; font-weight: 700; color: #0F172A; font-family: monospace;">
-              ${b.currentStock.toLocaleString('id-ID')} ${b.baseUnit}
+              ${b.currentStock.toLocaleString('id-ID')} ${escapeHtml(b.baseUnit)}
             </td>
           </tr>
         `;

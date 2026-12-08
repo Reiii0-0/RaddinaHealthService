@@ -1,4 +1,3 @@
-import React from 'react';
 import { FlaskConical, RotateCcw } from 'lucide-react';
 import { useWorstCaseMode } from '@/lib/worst-case-fixtures';
 
@@ -10,35 +9,37 @@ export interface WorstCaseBannerProps {
 export function WorstCaseBanner({ compact = false, className = '' }: WorstCaseBannerProps) {
   const [worstMode, setWorstMode] = useWorstCaseMode();
 
+  if (!import.meta.env.DEV) return null;
+
   if (compact) {
     return (
       <div
-        className={`inline-flex items-center rounded-lg border border-[#DCE3E0] bg-[#F4F6F5] p-0.5 text-xs ${className}`}
+        className={`inline-flex items-center rounded-control border border-line bg-sunken p-0.5 text-xs ${className}`}
         role="group"
-        aria-label="Pengalih Mode Data Uji"
+        aria-label="Pengalih mode data uji"
       >
         <button
           type="button"
           onClick={() => setWorstMode(false)}
-          className={`pos-instant rounded-md px-2.5 py-1 font-medium ${
+          className={`pos-instant rounded-control px-2.5 py-1 font-medium ${
             !worstMode
-              ? 'bg-[#FFFFFF] text-[#0F172A] border border-[#DCE3E0]'
-              : 'text-[#475569] hover:text-[#0F172A]'
+              ? 'border border-line bg-surface text-ink'
+              : 'text-ink-soft hover:text-ink'
           }`}
         >
-          Data Normal
+          Data normal
         </button>
         <button
           type="button"
           onClick={() => setWorstMode(true)}
-          className={`pos-instant inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium ${
+          className={`pos-instant inline-flex items-center gap-1.5 rounded-control px-2.5 py-1 font-medium ${
             worstMode
-              ? 'bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]'
-              : 'text-[#475569] hover:text-[#0F172A]'
+              ? 'border border-warn-line bg-cream text-warn-ink'
+              : 'text-ink-soft hover:text-ink'
           }`}
         >
           <FlaskConical className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-          <span>Uji Ekstrem (?data=worst)</span>
+          <span>Uji ekstrem (?data=worst)</span>
         </button>
       </div>
     );
@@ -52,12 +53,12 @@ export function WorstCaseBanner({ compact = false, className = '' }: WorstCaseBa
     <div
       role="status"
       aria-live="polite"
-      className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-xs text-[#92400E] ${className}`}
+      className={`flex flex-col items-start justify-between gap-3 rounded-panel border border-warn-line bg-cream px-4 py-2.5 text-xs text-warn-ink sm:flex-row sm:items-center ${className}`}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        <FlaskConical className="h-4 w-4 shrink-0 text-[#D97706]" strokeWidth={1.75} />
+      <div className="flex min-w-0 w-full flex-1 items-start gap-2.5">
+        <FlaskConical className="h-4 w-4 shrink-0 text-warn-ink" strokeWidth={1.75} />
         <p className="min-w-0 leading-relaxed">
-          <span className="font-semibold">Mode Uji Ketahanan UI (?data=worst) Aktif:</span>{' '}
+          <span className="font-semibold">Pratinjau data ekstrem, hanya baca:</span>{' '}
           Menyuntikkan nama obat 135 karakter, komposisi zat aktif panjang, harga{' '}
           <span className="tabular-nums font-semibold">Rp 89.450.000</span>, kuantitas{' '}
           <span className="tabular-nums font-semibold">245.000 Tablet</span>, stok{' '}
@@ -67,10 +68,10 @@ export function WorstCaseBanner({ compact = false, className = '' }: WorstCaseBa
       <button
         type="button"
         onClick={() => setWorstMode(false)}
-        className="pos-instant inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#FDE68A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+        className="pos-instant inline-flex min-h-9 shrink-0 self-start items-center gap-1.5 rounded-control border border-warn-line bg-surface px-3 py-1.5 text-xs font-semibold text-warn-ink hover:bg-hover"
       >
         <RotateCcw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-        <span>Kembali ke Data Normal</span>
+        <span>Kembali ke data normal</span>
       </button>
     </div>
   );

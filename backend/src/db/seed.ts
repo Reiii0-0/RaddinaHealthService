@@ -25,6 +25,9 @@ function addDaysIso(daysOffset: number): string {
 }
 
 export async function seedDatabase(): Promise<void> {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Seed demo ditolak pada lingkungan produksi. Gunakan migrasi dan proses administrasi untuk data produksi.');
+  }
   const [
     ownerPasswordHash,
     aptRinaPasswordHash,

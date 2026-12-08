@@ -1,11 +1,15 @@
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   IsUUID,
+  Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -35,6 +39,7 @@ export class CartItemDto implements CartItemInputDto {
     message:
       'Validasi tipe data satuan jual gagal. Kolom uomUnitName harus berupa teks nama satuan kemasan. Silakan masukkan nama satuan yang sesuai.',
   })
+  @MaxLength(32)
   uomUnitName!: string;
 
   @IsInt({
@@ -45,7 +50,20 @@ export class CartItemDto implements CartItemInputDto {
     message:
       'Validasi kuantitas minimum gagal. Kuantitas pembelian (qtyInUom) minimal berjumlah 1 satuan kemasan. Silakan tentukan kuantitas 1 atau lebih.',
   })
+  @Max(1000000, { message: 'Kuantitas melebihi 1.000.000 satuan. Kurangi jumlah pembelian.' })
   qtyInUom!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000000)
+  expectedMultiplierToBase?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(2147483647)
+  expectedUnitSellingPrice?: number;
 }
 
 export class PreviewFefoDto implements PreviewFefoRequestDto {
@@ -67,6 +85,7 @@ export class PreviewFefoDto implements PreviewFefoRequestDto {
     message:
       'Validasi keranjang belanja gagal. Daftar items minimal harus memuat 1 item obat untuk menghitung alokasi FEFO. Silakan tambahkan obat ke dalam keranjang.',
   })
+  @ArrayMaxSize(200, { message: 'Keranjang memuat lebih dari 200 item. Pisahkan transaksi.' })
   @ValidateNested({ each: true })
   @Type(() => CartItemDto)
   items!: CartItemDto[];

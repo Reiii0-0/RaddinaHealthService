@@ -1,5 +1,6 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsIn,
@@ -8,6 +9,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -30,6 +32,7 @@ const DRUG_CLASSIFICATIONS: DrugClassification[] = [
 const PARETO_CLASSES: ParetoClass[] = ['A', 'B', 'C'];
 
 export class UomConversionItemDto implements UomConversionInputDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi satuan kemasan (UOM) gagal. Kolom unitName wajib berupa teks (string) maksimal 32 karakter. Silakan isi nama satuan seperti Tablet, Strip, atau Box.',
@@ -53,6 +56,7 @@ export class UomConversionItemDto implements UomConversionInputDto {
     message:
       'Validasi konversi satuan gagal. Nilai multiplierToBase kurang dari 1. Silakan masukkan faktor pengali minimal 1 (gunakan angka 1 untuk satuan dasar terkecil).',
   })
+  @Max(1000000, { message: 'Nilai multiplierToBase melampaui batas 1000000. Kurangi angka tersebut.' })
   multiplierToBase!: number;
 
   @Type(() => Number)
@@ -64,6 +68,7 @@ export class UomConversionItemDto implements UomConversionInputDto {
     message:
       'Validasi harga jual reguler gagal. Nilai sellingPriceRegular bernilai negatif (di bawah Rp0). Silakan masukkan harga jual reguler minimal 0.',
   })
+  @Max(2147483647, { message: 'Nilai sellingPriceRegular melampaui batas 2147483647. Kurangi angka tersebut.' })
   sellingPriceRegular!: number;
 
   @Type(() => Number)
@@ -75,9 +80,11 @@ export class UomConversionItemDto implements UomConversionInputDto {
     message:
       'Validasi harga jual mitra gagal. Nilai sellingPricePartner bernilai negatif (di bawah Rp0). Silakan masukkan harga jual mitra minimal 0.',
   })
+  @Max(2147483647, { message: 'Nilai sellingPricePartner melampaui batas 2147483647. Kurangi angka tersebut.' })
   sellingPricePartner!: number;
 
   @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi kode batang (barcode) gagal. Kolom barcode wajib berupa teks (string) maksimal 64 karakter. Silakan perbaiki kode barcode atau kosongkan kolom ini.',
@@ -90,6 +97,7 @@ export class UomConversionItemDto implements UomConversionInputDto {
 }
 
 export class CreateMedicineDto implements CreateMedicineRequestDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi kode SKU obat gagal. Kolom sku wajib berupa teks (string) maksimal 64 karakter. Silakan masukkan kode SKU unik seperti MED-AMX-500.',
@@ -104,6 +112,7 @@ export class CreateMedicineDto implements CreateMedicineRequestDto {
   })
   sku!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nama obat gagal. Kolom name wajib berupa teks (string) maksimal 255 karakter. Silakan isi nama lengkap obat beserta dosisnya.',
@@ -124,6 +133,7 @@ export class CreateMedicineDto implements CreateMedicineRequestDto {
   })
   categoryId!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi komposisi zat aktif gagal. Kolom activeIngredient wajib berupa teks (string) maksimal 255 karakter. Silakan isi zat aktif obat seperti Amoxicillin Trihydrate 500 mg.',
@@ -138,6 +148,7 @@ export class CreateMedicineDto implements CreateMedicineRequestDto {
   })
   activeIngredient!: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi satuan dasar gagal. Kolom baseUnit wajib berupa teks (string) maksimal 32 karakter. Silakan isi satuan terkecil obat seperti Tablet, Kapsul, Botol, atau Tube.',
@@ -174,6 +185,7 @@ export class CreateMedicineDto implements CreateMedicineRequestDto {
     message:
       'Validasi batas stok minimum gagal. Nilai minStockBaseUnit bernilai negatif (di bawah 0). Silakan masukkan angka stok minimum minimal 0 dalam satuan dasar.',
   })
+  @Max(2147483647, { message: 'Nilai minStockBaseUnit melampaui batas 2147483647. Kurangi angka tersebut.' })
   minStockBaseUnit!: number;
 
   @IsArray({
@@ -184,6 +196,7 @@ export class CreateMedicineDto implements CreateMedicineRequestDto {
     message:
       'Validasi daftar konversi satuan (uomConversions) gagal. Larik uomConversions memiliki 0 elemen. Silakan tambahkan minimal 1 konversi satuan dasar.',
   })
+  @ArrayMaxSize(20, { message: 'Obat memuat lebih dari 20 satuan. Hapus satuan yang tidak diperlukan.' })
   @ValidateNested({ each: true })
   @Type(() => UomConversionItemDto)
   uomConversions!: UomConversionItemDto[];

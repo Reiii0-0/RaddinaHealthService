@@ -12,8 +12,8 @@
     "db:push": "drizzle-kit push",
     "db:seed": "tsx src/db/seed.ts",
     "test": "jest",
-    "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
-    "test:cov": "jest --config ./test/jest-e2e.json --runInBand --coverage"
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "test:cov": "node scripts/run-e2e.mjs --coverage"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

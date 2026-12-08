@@ -5,8 +5,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import * as fs from 'fs';
+import { extname, join, resolve, sep } from 'path';
 import { PaymentStatus } from '@shared/api-contracts';
 import { JwtUserPayload } from '../../common/decorators/current-user.decorator';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
@@ -253,11 +254,14 @@ export class InvoicesService {
     user: JwtUserPayload,
   ): Promise<PbfInvoiceDetailDto> {
     const trimmedInvoiceNumber = dto.invoiceNumber.trim();
+    if (!trimmedInvoiceNumber || dto.dueDate.slice(0, 10) < dto.invoiceDate.slice(0, 10)) {
+      throw new BadRequestException('Pencatatan faktur gagal. Nomor kosong atau jatuh tempo mendahului tanggal faktur. Isi nomor faktur dan perbaiki kedua tanggal.');
+    }
 
     const [existingInvoice] = await this.db
       .select()
       .from(pbfInvoices)
-      .where(ilike(pbfInvoices.invoiceNumber, trimmedInvoiceNumber))
+      .where(sql`lower(${pbfInvoices.invoiceNumber}) = lower(${trimmedInvoiceNumber})`)
       .limit(1);
 
     if (existingInvoice) {
@@ -272,13 +276,19 @@ export class InvoicesService {
       .where(eq(suppliers.id, dto.supplierId))
       .limit(1);
 
-    if (!supplier) {
+    if (!supplier || !supplier.isActive) {
       throw new BadRequestException(
         `Pencatatan faktur PBF gagal diproses. Pemasok dengan ID ${dto.supplierId} tidak ditemukan di basis data. Silakan pilih pemasok PBF yang terdaftar.`,
       );
     }
 
     const createdInvoiceId = await this.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'pbf-invoice:' + trimmedInvoiceNumber.toLowerCase()}, 0))`);
+      const [duplicate] = await tx.select({ id: pbfInvoices.id }).from(pbfInvoices)
+        .where(sql`lower(${pbfInvoices.invoiceNumber}) = lower(${trimmedInvoiceNumber})`).limit(1);
+      if (duplicate) {
+        throw new ConflictException(`Faktur ${trimmedInvoiceNumber} sudah tercatat. Nomor faktur yang sama tidak boleh diterima dua kali. Periksa daftar faktur sebelum melanjutkan.`);
+      }
       interface ResolvedInvoiceLine {
         medicineId: string;
         batchNumber: string;
@@ -295,6 +305,13 @@ export class InvoicesService {
       const resolvedLines: ResolvedInvoiceLine[] = [];
       let totalAmount = 0;
 
+      // Every stock writer acquires medicine locks in the same order before batch locks.
+      const medicineIds = [...new Set(dto.items.map((item) => item.medicineId))].sort();
+      for (const medicineId of medicineIds) {
+        await tx.select({ id: medicines.id }).from(medicines)
+          .where(eq(medicines.id, medicineId)).for('update');
+      }
+
       for (const item of dto.items) {
         const [medicine] = await tx
           .select()
@@ -302,7 +319,7 @@ export class InvoicesService {
           .where(eq(medicines.id, item.medicineId))
           .limit(1);
 
-        if (!medicine) {
+        if (!medicine || !medicine.isActive) {
           throw new BadRequestException(
             `Pencatatan faktur PBF gagal diproses. Obat dengan ID ${item.medicineId} pada daftar barang tidak ditemukan di basis data. Silakan pilih obat yang terdaftar di katalog master.`,
           );
@@ -326,6 +343,9 @@ export class InvoicesService {
           );
         }
 
+        if (!item.batchNumber.trim()) {
+          throw new BadRequestException('Penerimaan barang gagal. Nomor batch hanya berisi spasi. Isi nomor batch pada kemasan.');
+        }
         const multiplierToBase = uom.multiplierToBase;
         const receivedBaseQty = item.qtyInUom * multiplierToBase;
         const costPricePerBaseUnit = (
@@ -334,6 +354,9 @@ export class InvoicesService {
         const lineTotal = item.qtyInUom * item.purchasePricePerUom;
 
         totalAmount += lineTotal;
+        if (!Number.isSafeInteger(receivedBaseQty) || receivedBaseQty > 2147483647 || !Number.isSafeInteger(totalAmount)) {
+          throw new BadRequestException('Penerimaan barang gagal. Jumlah konversi atau total faktur melampaui batas penyimpanan angka. Kurangi kuantitas atau pisahkan faktur.');
+        }
 
         resolvedLines.push({
           medicineId: item.medicineId,
@@ -363,53 +386,40 @@ export class InvoicesService {
         })
         .returning();
 
+      resolvedLines.sort((a, b) => a.medicineId.localeCompare(b.medicineId) || a.batchNumber.localeCompare(b.batchNumber));
       for (const line of resolvedLines) {
-        const [existingBatch] = await tx
-          .select()
-          .from(medicineBatches)
-          .where(
-            and(
-              eq(medicineBatches.medicineId, line.medicineId),
-              eq(medicineBatches.batchNumber, line.batchNumber),
-              eq(medicineBatches.supplierId, dto.supplierId),
+        const [targetBatch] = await tx
+          .insert(medicineBatches)
+          .values({
+            medicineId: line.medicineId,
+            supplierId: dto.supplierId,
+            batchNumber: line.batchNumber,
+            expiryDate: line.expiryDate,
+            initialStock: line.receivedBaseQty,
+            currentStock: line.receivedBaseQty,
+            costPricePerBaseUnit: line.costPricePerBaseUnit,
+          })
+          .onConflictDoUpdate({
+            target: [medicineBatches.medicineId, medicineBatches.batchNumber, medicineBatches.supplierId],
+            set: {
+              initialStock: sql`${medicineBatches.initialStock} + ${line.receivedBaseQty}`,
+              currentStock: sql`${medicineBatches.currentStock} + ${line.receivedBaseQty}`,
+              // Value the remaining lot and incoming units together; sold-unit snapshots stay immutable.
+              costPricePerBaseUnit: sql`round((${medicineBatches.currentStock}::numeric * ${medicineBatches.costPricePerBaseUnit} + ${line.receivedBaseQty}::numeric * ${line.costPricePerBaseUnit}::numeric) / (${medicineBatches.currentStock}::numeric + ${line.receivedBaseQty}), 4)`,
+            },
+            setWhere: and(
+              eq(medicineBatches.expiryDate, line.expiryDate),
+              sql`${medicineBatches.initialStock}::bigint + ${line.receivedBaseQty} <= 2147483647`,
+              sql`${medicineBatches.currentStock}::bigint + ${line.receivedBaseQty} <= 2147483647`,
             ),
-          )
-          .limit(1);
+          })
+          .returning();
 
-        let targetBatchId: string;
-        let balanceAfter: number;
-
-        if (!existingBatch) {
-          const [createdBatch] = await tx
-            .insert(medicineBatches)
-            .values({
-              medicineId: line.medicineId,
-              supplierId: dto.supplierId,
-              batchNumber: line.batchNumber,
-              expiryDate: line.expiryDate,
-              initialStock: line.receivedBaseQty,
-              currentStock: line.receivedBaseQty,
-              costPricePerBaseUnit: line.costPricePerBaseUnit,
-            })
-            .returning();
-
-          targetBatchId = createdBatch.id;
-          balanceAfter = createdBatch.currentStock;
-        } else {
-          const [updatedBatch] = await tx
-            .update(medicineBatches)
-            .set({
-              initialStock: existingBatch.initialStock + line.receivedBaseQty,
-              currentStock: existingBatch.currentStock + line.receivedBaseQty,
-              costPricePerBaseUnit: line.costPricePerBaseUnit,
-              expiryDate: line.expiryDate,
-            })
-            .where(eq(medicineBatches.id, existingBatch.id))
-            .returning();
-
-          targetBatchId = updatedBatch.id;
-          balanceAfter = updatedBatch.currentStock;
+        if (!targetBatch) {
+          throw new ConflictException(`Penerimaan batch ${line.batchNumber} dibatalkan. Tanggal kedaluwarsa berbeda dari batch tersimpan atau stok melampaui batas 2.147.483.647 satuan. Periksa ED dan jumlah pada faktur; gunakan nomor batch yang sesuai.`);
         }
+        const targetBatchId = targetBatch.id;
+        const balanceAfter = targetBatch.currentStock;
 
         await tx.insert(pbfInvoiceItems).values({
           invoiceId: insertedInvoice.id,
@@ -490,5 +500,97 @@ export class InvoicesService {
       .where(eq(pbfInvoices.id, id));
 
     return this.findOne(id);
+  }
+
+  async resolveScanFile(id: string): Promise<{
+    absolutePath: string;
+    fileName: string;
+    contentType: string;
+  }> {
+    if (!id || !UUID_REGEX.test(id)) {
+      throw new NotFoundException(
+        `Pembukaan pindaian faktur PBF gagal. Identitas faktur "${id}" bukan format UUID yang sah. Silakan pilih faktur dari daftar penerimaan barang.`,
+      );
+    }
+
+    const [invoice] = await this.db
+      .select({
+        id: pbfInvoices.id,
+        invoiceNumber: pbfInvoices.invoiceNumber,
+        scanFilePath: pbfInvoices.scanFilePath,
+      })
+      .from(pbfInvoices)
+      .where(eq(pbfInvoices.id, id))
+      .limit(1);
+
+    if (!invoice) {
+      throw new NotFoundException(
+        `Pembukaan pindaian faktur PBF gagal. Faktur dengan ID ${id} tidak ditemukan di basis data. Silakan segarkan daftar faktur PBF.`,
+      );
+    }
+
+    const rawPath = invoice.scanFilePath?.trim() ?? '';
+    if (!rawPath) {
+      throw new NotFoundException(
+        `Pindaian faktur ${invoice.invoiceNumber} belum tersedia. Belum ada berkas pindaian yang terhubung ke faktur ini. Silakan unggah pindaian faktur melalui tombol unggah pada baris terkait.`,
+      );
+    }
+
+    const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const stripped = normalized.startsWith('uploads/invoices/')
+      ? normalized.slice('uploads/invoices/'.length)
+      : normalized;
+
+    if (
+      !stripped ||
+      stripped.includes('/') ||
+      stripped.includes('\\') ||
+      stripped.includes('..') ||
+      stripped.includes('\0')
+    ) {
+      throw new NotFoundException(
+        `Pembukaan pindaian faktur ${invoice.invoiceNumber} ditolak karena lokasi berkas tidak valid. Silakan unggah ulang berkas pindaian faktur yang sah.`,
+      );
+    }
+
+    const uploadsRoot = resolve(
+      process.env.UPLOAD_DIR || join(process.cwd(), 'uploads'),
+    );
+    const invoicesDir = resolve(uploadsRoot, 'invoices');
+    const candidatePath = resolve(invoicesDir, stripped);
+
+    if (!candidatePath.startsWith(invoicesDir + sep)) {
+      throw new NotFoundException(
+        `Pembukaan pindaian faktur ${invoice.invoiceNumber} ditolak karena jalur berkas keluar dari direktori penyimpanan faktur. Silakan unggah ulang berkas pindaian faktur.`,
+      );
+    }
+
+    if (!fs.existsSync(candidatePath) || !fs.statSync(candidatePath).isFile()) {
+      throw new NotFoundException(
+        `Berkas pindaian untuk faktur ${invoice.invoiceNumber} tidak ditemukan di penyimpanan server. Berkas mungkin terhapus atau belum ikut dipulihkan pada volume unggahan. Silakan unggah kembali pindaian faktur tersebut.`,
+      );
+    }
+
+    return {
+      absolutePath: candidatePath,
+      fileName: stripped,
+      contentType: this.resolveScanContentType(stripped),
+    };
+  }
+
+  private resolveScanContentType(fileName: string): string {
+    switch (extname(fileName).toLowerCase()) {
+      case '.pdf':
+        return 'application/pdf';
+      case '.png':
+        return 'image/png';
+      case '.jpg':
+      case '.jpeg':
+        return 'image/jpeg';
+      case '.webp':
+        return 'image/webp';
+      default:
+        return 'application/octet-stream';
+    }
   }
 }

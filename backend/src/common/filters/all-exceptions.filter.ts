@@ -4,12 +4,15 @@ import {
   ExceptionFilter,
   HttpException,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { MulterError } from 'multer';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
+  private readonly logger = new Logger(AllExceptionsFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -79,14 +82,36 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return;
     }
 
+    if (this.postgresErrorCode(exception) === '23505') {
+      response.status(HttpStatus.CONFLICT).json({
+        statusCode: HttpStatus.CONFLICT,
+        errorCode: 'CONFLICT',
+        message: 'Penyimpanan dibatalkan karena data unik sudah tercatat. Muat ulang daftar dan periksa nomor atau kode sebelum mencoba kembali.',
+        timestamp,
+        path,
+      });
+      return;
+    }
+    const errorName = exception instanceof Error ? exception.name.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 64) : typeof exception;
+    const safeFrames = exception instanceof Error ? exception.stack?.split('\n').filter((line) => /^\s+at /.test(line)).join('\n') : undefined;
+    this.logger.error(`Unhandled ${errorName} on ${request.method} ${request.path}. Raw exception values omitted.`, safeFrames);
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       errorCode: 'INTERNAL_SERVER_ERROR',
       message:
-        'Permintaan gagal diproses akibat kendala internal pada server apotek (kode status 500). Data transaksi Anda tetap aman dan tidak berubah sebagian. Silakan ulangi beberapa saat lagi atau hubungi administrator teknis Raddina Health Service.',
+        'Permintaan gagal diproses karena kendala internal server (kode 500). Status transaksi belum dapat dipastikan. Periksa riwayat transaksi sebelum mengulangi pembayaran, atau hubungi administrator.',
       timestamp,
       path,
     });
+  }
+
+  private postgresErrorCode(exception: unknown): string | undefined {
+    let current = exception;
+    for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
+      if ('code' in current && typeof current.code === 'string' && /^[0-9A-Z]{5}$/.test(current.code)) return current.code;
+      current = 'cause' in current ? current.cause : undefined;
+    }
+    return undefined;
   }
 
   private isMulterError(err: unknown): err is MulterError {

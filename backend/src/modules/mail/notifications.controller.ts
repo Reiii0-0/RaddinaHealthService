@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import { BatchExpiryStatus, BatchStockItemDto } from '@shared/api-contracts';
-import { CurrentUser, JwtAuthGuard, JwtUserPayload, Roles, RolesGuard } from '../../common';
+import { CurrentUser, JwtAuthGuard, JwtUserPayload, Roles, RolesGuard, SQL_JAKARTA_TODAY } from '../../common';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import { medicineBatches, medicines, suppliers } from '../../db/schema';
 import { MailService } from './mail.service';
@@ -47,7 +47,7 @@ export class NotificationsController {
         medicineSku: medicines.sku,
         baseUnit: medicines.baseUnit,
         supplierName: suppliers.name,
-        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int`,
+        daysUntilExpiry: sql<number>`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int`,
       })
       .from(medicineBatches)
       .innerJoin(medicines, eq(medicineBatches.medicineId, medicines.id))
@@ -55,7 +55,7 @@ export class NotificationsController {
       .where(
         and(
           gt(medicineBatches.currentStock, 0),
-          sql`(${medicineBatches.expiryDate}::date - CURRENT_DATE)::int BETWEEN 1 AND 90`,
+          sql`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int BETWEEN 1 AND 90`,
         ),
       )
       .orderBy(asc(medicineBatches.expiryDate), asc(medicineBatches.createdAt));

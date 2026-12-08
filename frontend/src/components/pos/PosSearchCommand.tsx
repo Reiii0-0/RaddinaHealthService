@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useTransition } from 'react';
+import React, { useEffect, useRef, useState, useId } from 'react';
 import { CornerDownLeft, Loader2, Package, Search, X } from 'lucide-react';
 import type { MedicineSummaryDto } from '@shared/api-contracts';
 import { medicinesApi } from '@/lib/api-client';
@@ -6,6 +6,7 @@ import { formatNumberId, formatRupiah } from '@/lib/formatters';
 import { applyWorstCaseMedicines, useWorstCaseMode } from '@/lib/worst-case-fixtures';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { usePosCartStore } from '@/stores/pos-cart.store';
+import { toast } from 'sonner';
 import { posAudio } from '@/lib/audio-feedback';
 
 export interface PosSearchCommandProps {
@@ -27,7 +28,9 @@ export function PosSearchCommand({
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [, startTransition] = useTransition();
+  const listId = useId();
+  const [loadError, setLoadError] = useState('');
+  const [retry, setRetry] = useState(0);
 
   const [isWorstCase] = useWorstCaseMode();
   const addItem = usePosCartStore((s) => s.addItem);
@@ -37,6 +40,7 @@ export function PosSearchCommand({
   useEffect(() => {
     let isCancelled = false;
     const trimmed = query.trim();
+    setLoadError('');
 
     if (!trimmed) {
       setIsLoading(true);
@@ -50,9 +54,10 @@ export function PosSearchCommand({
             setIsLoading(false);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (!isCancelled) {
             setResults([]);
+            setLoadError(error instanceof Error ? error.message : 'Server tidak dapat dihubungi.');
             setIsLoading(false);
           }
         });
@@ -73,9 +78,10 @@ export function PosSearchCommand({
             setIsLoading(false);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (!isCancelled) {
             setResults([]);
+            setLoadError(error instanceof Error ? error.message : 'Server tidak dapat dihubungi.');
             setIsLoading(false);
           }
         });
@@ -85,11 +91,12 @@ export function PosSearchCommand({
       isCancelled = true;
       clearTimeout(debounceTimer);
     };
-  }, [query, isWorstCase]);
+  }, [query, isWorstCase, retry]);
 
   // Pintasan Keyboard F1 untuk memfokuskan pencarian instan (0ms)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
       if (e.key === 'F1') {
         e.preventDefault();
         activeInputRef.current?.focus();
@@ -102,6 +109,7 @@ export function PosSearchCommand({
   }, [activeInputRef]);
 
   const handleSelect = (medicine: MedicineSummaryDto) => {
+    if (isWorstCase) { toast.info('Pratinjau data ekstrem tidak dapat ditambahkan ke transaksi.'); return; }
     posAudio.playItemAdd();
     if (onSelectMedicine) {
       onSelectMedicine(medicine);
@@ -132,7 +140,7 @@ export function PosSearchCommand({
 
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (results.length > 0 && results[selectedIndex]) {
+      if (!isLoading && !loadError && results.length > 0 && results[selectedIndex]) {
         handleSelect(results[selectedIndex]);
       }
       return;
@@ -156,19 +164,25 @@ export function PosSearchCommand({
 
         <input
           ref={activeInputRef}
+          role="combobox"
+          aria-label="Cari obat, zat aktif, atau SKU"
+          aria-expanded={isOpen}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={isOpen && results[selectedIndex] ? `${listId}-${selectedIndex}` : undefined}
           type="text"
           value={query}
           onChange={(e) => {
             const val = e.target.value;
-            startTransition(() => {
-              setQuery(val);
-              setIsOpen(true);
-            });
+            setQuery(val);
+            setResults([]);
+            setIsLoading(true);
+            setIsOpen(true);
           }}
           onFocus={() => setIsOpen(true)}
           onKeyDown={handleKeyDown}
-          placeholder="Cari obat atau zat aktif... (tekan F1)"
-          className="h-12 w-full rounded-control border border-line-input bg-surface py-2.5 pr-24 pl-11 text-sm text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+          placeholder="Cari obat, zat aktif, atau SKU"
+          className="h-12 w-full rounded-control border border-line-input bg-surface py-2.5 pr-11 pl-11 md:pr-24 text-sm text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
         />
 
         <div className="absolute right-3 flex items-center gap-1.5">
@@ -193,7 +207,7 @@ export function PosSearchCommand({
           )}
 
           <kbd
-            className="tabular-nums flex h-6 items-center rounded border border-line bg-sunken px-2 text-xs font-semibold text-ink-soft"
+            className="pos-shortcuts tabular-nums hidden h-6 items-center rounded border border-line bg-sunken px-2 text-xs font-semibold text-ink-soft md:flex"
             title="Pintasan F1"
           >
             F1
@@ -211,7 +225,7 @@ export function PosSearchCommand({
           />
 
           <div className="absolute top-full right-0 left-0 z-30 mt-1 max-h-96 overflow-y-auto rounded-sheet border border-line-input bg-surface shadow-float">
-            {results.length === 0 ? (
+            {isLoading ? <p role="status" className="p-6 text-sm text-ink-muted">Mencari obat...</p> : loadError ? <div role="alert" className="p-5 text-sm text-danger-ink"><p>Pencarian gagal. {loadError} Coba muat hasil lagi.</p><button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-2 font-semibold underline">Muat hasil lagi</button></div> : results.length === 0 ? (
               <div className="p-6 text-center">
                 <p className="text-sm font-semibold text-ink">
                   Obat tidak ditemukan
@@ -221,7 +235,7 @@ export function PosSearchCommand({
                 </p>
               </div>
             ) : (
-              <ul className="divide-y divide-line" role="listbox">
+              <ul id={listId} aria-label="Hasil pencarian obat" className="divide-y divide-line" role="listbox">
                 {results.map((med, idx) => {
                   const isHighlighted = idx === selectedIndex;
                   const activeStock = med.totalActiveStockBaseUnit;
@@ -235,13 +249,14 @@ export function PosSearchCommand({
                   return (
                     <li
                       key={med.id}
+                      id={`${listId}-${idx}`}
                       role="option"
                       aria-selected={isHighlighted}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       onClick={() => handleSelect(med)}
                       className={`pos-instant flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
                         isHighlighted
-                          ? 'bg-selected border-l-[3px] border-l-action'
+                          ? 'bg-selected'
                           : 'bg-surface hover:bg-hover'
                       }`}
                     >

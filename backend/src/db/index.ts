@@ -6,6 +6,10 @@ import * as schema from './schema';
 
 dotenv.config();
 
+if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL wajib diisi pada lingkungan produksi.');
+}
+
 export const DRIZZLE_DB = 'DRIZZLE_DB';
 export type DrizzleDB = NodePgDatabase<typeof schema>;
 

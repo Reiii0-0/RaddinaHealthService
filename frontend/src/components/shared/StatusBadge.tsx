@@ -62,23 +62,43 @@ export interface StatusBadgeProps {
   icon?: React.ReactNode;
 }
 
+function getJakartaTodayIso(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function computeJakartaDaysRemaining(dateInput: string | null | undefined): number | null {
+  if (!dateInput) return null;
+  const isoPart = dateInput.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoPart);
+  if (!match) return null;
+  const [ty, tm, td] = getJakartaTodayIso().split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
 function getToneMeta(tone: SemanticTone, label: string): BadgeVisualMeta {
   switch (tone) {
     case 'success':
       return {
         label,
         bgHex: '#B6D8C0',
-        textHex: '#16281F',
-        borderHex: '#7D9788',
-        dotHex: '#2F6B4C',
-        className: 'bg-mint text-ink border-line-input',
+        textHex: '#202E26',
+        borderHex: '#716953',
+        dotHex: '#234436',
+        className: 'bg-selected text-ink border-line-input',
       };
     case 'warning':
       return {
         label,
         bgHex: '#ECDBBC',
         textHex: '#7A3E0C',
-        borderHex: '#7D9788',
+        borderHex: '#716953',
         dotHex: '#C2610F',
         className: 'bg-cream text-warn-ink border-line-input',
       };
@@ -95,29 +115,29 @@ function getToneMeta(tone: SemanticTone, label: string): BadgeVisualMeta {
       return {
         label,
         bgHex: '#C8D9BF',
-        textHex: '#16281F',
-        borderHex: '#7D9788',
-        dotHex: '#2F6B4C',
+        textHex: '#202E26',
+        borderHex: '#716953',
+        dotHex: '#234436',
         className: 'bg-sage text-ink border-line-input',
       };
     case 'ink':
       return {
         label,
-        bgHex: '#16281F',
-        textHex: '#FFFFFF',
-        borderHex: '#16281F',
-        dotHex: '#B6D8C0',
-        className: 'bg-ink text-white border-ink',
+        bgHex: '#234436',
+        textHex: '#FFFBF3',
+        borderHex: '#234436',
+        dotHex: '#DCE7DA',
+        className: 'bg-action text-white border-action',
       };
     case 'neutral':
     default:
       return {
         label,
-        bgHex: '#E9F3EC',
-        textHex: '#5A7164',
-        borderHex: '#DCE6DE',
-        dotHex: '#7D9788',
-        className: 'bg-sunken text-ink-muted border-line',
+        bgHex: '#E5D4B9',
+        textHex: '#49574D',
+        borderHex: '#716953',
+        dotHex: '#716953',
+        className: 'bg-sunken text-ink-soft border-line',
       };
   }
 }
@@ -163,9 +183,18 @@ export function StatusBadge({
     const dClass = (classification || status || 'BEBAS') as DrugClassification;
     meta = getDrugClassMeta(dClass);
   } else if (kind === 'sipa' || isSipaActive !== undefined) {
-    meta = getSipaStatusMeta(Boolean(isSipaActive), sipaExpiryDate, role);
+    const jakartaDays = computeJakartaDaysRemaining(sipaExpiryDate);
+    const effectiveActive =
+      Boolean(isSipaActive) && (jakartaDays === null || jakartaDays > 0);
+    meta = getSipaStatusMeta(effectiveActive, sipaExpiryDate, role);
+    if (effectiveActive && jakartaDays !== null && jakartaDays <= 60) {
+      meta = {
+        ...meta,
+        label: `SIPA aktif (sisa ${jakartaDays} hr)`,
+      };
+    }
     if (!dynamicIcon) {
-      if (isSipaActive) {
+      if (effectiveActive) {
         dynamicIcon = <ShieldCheck className="h-3.5 w-3.5 text-ink" />;
       } else {
         dynamicIcon = <ShieldAlert className="h-3.5 w-3.5 text-danger-ink" />;
@@ -188,10 +217,10 @@ export function StatusBadge({
   } else {
     meta = {
       label: label || String(status || ''),
-      bgHex: '#E9F3EC',
-      textHex: '#16281F',
-      borderHex: '#DCE6DE',
-      dotHex: '#7D9788',
+      bgHex: '#E5D4B9',
+      textHex: '#202E26',
+      borderHex: '#716953',
+      dotHex: '#716953',
       className: 'bg-sunken text-ink border-line',
     };
   }

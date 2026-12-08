@@ -1,8 +1,8 @@
 # Raddina Health Service (RHS)
 
-> High-throughput pharmacy management, atomic FEFO dispensing, and regulatory compliance system.
+> Pharmacy operations project with FEFO dispensing and SIPA access checks.
 
-Raddina Health Service (RHS) is a fullstack web application for retail and clinical pharmacies. It provides atomic **First-Expired, First-Out (FEFO)** inventory allocation, multi-level unit of measure (Multi-UOM) conversions, active ingredient substitution, **Pareto ABC (80/20)** sales analytics, automated **Defekta** reordering, and legal **Electronic Purchase Orders (SP-el)** verified against active pharmacist licenses (SIPA).
+Raddina Health Service (RHS) is an academic fullstack web application for pharmacy operations. It provides atomic **First-Expired, First-Out (FEFO)** inventory allocation, multi-level unit of measure (Multi-UOM) conversions, active ingredient substitution, **Pareto ABC (80/20)** sales analytics, automated **Defekta** reordering, and **Electronic Purchase Orders (SP-el)** verified against active pharmacist licenses (SIPA).
 
 ---
 
@@ -10,10 +10,10 @@ Raddina Health Service (RHS) is a fullstack web application for retail and clini
 
 | Layer | Technology | Key Engineering Decisions |
 | :--- | :--- | :--- |
-| **Backend** | **NestJS 12 + Express (`@nestjs/platform-express`)** | Modular architecture with inversion of control, dependency injection, and layered guards (`JwtAuthGuard`, `RolesGuard`, `ActiveSipaGuard`). Uses Multer with strict byte-signature inspection (`400 Bad Request` on invalid signatures, `413 Payload Too Large` on files over 5 MB). |
+| **Backend** | **NestJS 11 + Express (`@nestjs/platform-express`)** | Modular architecture with inversion of control, dependency injection, and layered guards (`JwtAuthGuard`, `RolesGuard`, `ActiveSipaGuard`). Uses Multer with strict byte-signature inspection (`400 Bad Request` on invalid signatures, `413 Payload Too Large` on files over 5 MB). |
 | **Database & ORM** | **PostgreSQL 17 + Drizzle ORM** | ACID transactions with `SELECT ... FOR UPDATE` row locks to prevent race conditions during concurrent checkouts. Enforces database constraints including `CHECK (current_stock >= 0)`. |
 | **Monetary Precision** | **`bigint` / `integer` & `numeric(14, 4)`** | Whole Rupiah amounts use integers to prevent floating-point rounding errors. Base unit costs (HPP) use `numeric(14, 4)` for fractional precision when large packs convert to tablets. |
-| **Frontend** | **React 19 + Vite 6 + Tailwind CSS v4** | High-density operational interface. Uses TanStack Query for server state, Zustand for instant cart state, Lucide icons, and Sonner toasts. Enforces `tabular-nums` on numbers and zero-latency keyboard shortcuts. |
+| **Frontend** | **React 19 + Vite 6 + Tailwind CSS v4** | High-density operational interface. Uses explicit request/error state with stale-response guards, Zustand for instant cart state, Lucide icons, and Sonner toasts. Enforces `tabular-nums` on numbers and zero-latency keyboard shortcuts. |
 | **3D Inspection** | **Three.js (WebGL)** | Procedural physical material rendering for pharmaceutical forms (scored tablets, bi-color capsules, amber bottles) and an interactive Asclepius model. |
 | **Email Service** | **Nodemailer + Mailpit** | Automated HTML dispatch for electronic purchase orders and near-expiry stock digests via local SMTP (`localhost:1025`, web inspector on `:8025`). |
 
@@ -44,7 +44,7 @@ Raddina Health Service (RHS) is a fullstack web application for retail and clini
 - The database transaction locks candidate batch rows with `SELECT ... FOR UPDATE`. If stock spans multiple lots, the engine allocates quantities across batches sequentially.
 - If total unexpired stock is insufficient, the transaction rolls back and returns `422 Unprocessable Entity` with a list of generic substitutes sharing the same active ingredient.
 - Point-of-sale operations provide keyboard shortcuts (`F1` search, `F2` price tier toggle, `F4` UOM cycle, `F8` checkout) with zero-millisecond interface latency.
-- Receipt printing formats an 80mm ESC/POS thermal layout with official pharmacy headers, per-line batch traceability, tax exemption notices, and print media isolation.
+- Receipt printing uses an 80 mm browser print layout, the confirmed transaction response, and per-line batch traceability. Physical printer compatibility remains to be checked.
 
 ### 5. Pareto ABC (80/20) Analytics and Automated Defekta (US-05)
 - Pareto classification ranks medicines by gross revenue over a selectable window (default 90 days). It uses cumulative revenue share before item $k$ ($C_{k-1}$):
@@ -82,8 +82,9 @@ Raddina Health Service (RHS) is a fullstack web application for retail and clini
    pnpm install
    ```
 
-3. **Apply database schema and seed initial data:**
+3. **Configure a local environment, then apply the schema and seed demo data:**
    ```bash
+   cp backend/.env.example backend/.env
    pnpm db:push
    pnpm db:seed
    ```
@@ -111,6 +112,8 @@ The database seed command (`pnpm db:seed`) creates four testing accounts:
 
 ## Testing and Verification
 
+The E2E runner creates a fresh `rhs_test_*` database and temporary upload directory, applies the schema, runs the suite, and removes both. The connection in `TEST_ADMIN_DATABASE_URL` (or local `DATABASE_URL`) needs CREATE DATABASE permission. Direct Jest resets are rejected for application databases. Each scenario starts with a fresh fixture.
+
 Run the automated test suites using the following commands:
 
 ```bash
@@ -130,11 +133,21 @@ pnpm build
 
 ---
 
+## Configuration and release notes
+
+- [Current project and Final Project status](docs/STATUS_PROYEK_2026-12-07.md) records the evidence, UI assessment, remaining deliverables, migration note, and source-of-truth map. The technical snapshot looks strong for the course requirements, but it does not determine the instructor's grade; the unlisted presentation video and youtube.link were not found in the workspace.
+
+- Database schema: 15 tables. Existing databases need the additive [checkout migration](backend/migrations/20261122_checkout_idempotency.sql) before running this version. Back up your database before applying a schema update; the implementation verification uses temporary databases.
+- Production needs distinct strong `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`, explicit `DATABASE_URL`, and HTTPS `CORS_ORIGINS` separated by commas. The example secrets are for local demo only.
+- `UPLOAD_DIR` selects upload storage. `API_PROXY_TARGET=http://localhost:3100` allows a development backend on a different port.
+- Demo credentials and upload simulation controls are available only in development. The `?data=worst` development fixture cannot submit operational writes. Use separate demo credentials and SMTP credentials for any deployment.
+- [Integrated implementation plan](docs/IMPLEMENTATION_PLAN_TERPADU.md) records the audit baseline; [implementation verification](docs/IMPLEMENTATION_REPORT_2026-11-22.md) records the current result and limitations.
+
 ## Project Structure
 
 ```
 RaddinaHealthService/
-├── backend/                  # NestJS 12 application
+├── backend/                  # NestJS 11 application
 │   ├── src/
 │   │   ├── common/           # Decorators, guards, pipes, exception filters
 │   │   ├── db/               # PostgreSQL connection, Drizzle schema, seed runner

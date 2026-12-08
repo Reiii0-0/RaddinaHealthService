@@ -22,6 +22,9 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
   const [isRotating, setIsRotating] = useState<boolean>(true);
   const [webglError, setWebglError] = useState<boolean>(false);
 
+  const rotatingRef = useRef(isRotating);
+  useEffect(() => { rotatingRef.current = isRotating; }, [isRotating]);
+
   const sceneRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
@@ -231,14 +234,15 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
     let targetRotationY = 0;
     let targetRotationX = 0;
 
-    const onMouseDown = (e: MouseEvent) => {
+    const onMouseDown = (e: PointerEvent) => {
       if (!interactive) return;
       isDragging = true;
+      renderer.domElement.setPointerCapture(e.pointerId);
       prevMouseX = e.clientX;
       prevMouseY = e.clientY;
     };
 
-    const onMouseMove = (e: MouseEvent) => {
+    const onMouseMove = (e: PointerEvent) => {
       if (!isDragging) return;
       const deltaX = e.clientX - prevMouseX;
       const deltaY = e.clientY - prevMouseY;
@@ -254,16 +258,33 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
     };
 
     const domElement = renderer.domElement;
-    domElement.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    domElement.addEventListener('pointerdown', onMouseDown);
+    window.addEventListener('pointermove', onMouseMove);
+    window.addEventListener('pointerup', onMouseUp);
+    domElement.addEventListener('pointercancel', onMouseUp);
+    domElement.addEventListener('lostpointercapture', onMouseUp);
+    domElement.style.touchAction = 'none';
+    let visible = true;
+    let dirty = true;
+    const visibilityObserver = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; dirty = true; });
+    visibilityObserver.observe(container);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!interactive || document.activeElement !== container) return;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {event.preventDefault(); targetRotationY += event.key === 'ArrowLeft' ? -0.15 : 0.15;}
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {event.preventDefault(); targetRotationX += event.key === 'ArrowUp' ? -0.1 : 0.1;}
+    };
+    container.tabIndex = interactive ? 0 : -1;
+    container.setAttribute('aria-label', 'Lambang Asklepios 3D. Gunakan panah untuk memutar.');
+    container.addEventListener('keydown', onKeyDown);
 
     // Animasi loop
     let animId = 0;
     const animate = () => {
       animId = requestAnimationFrame(animate);
 
-      if (isRotating && !isDragging) {
+      if (!visible || document.hidden) return;
+      if (rotatingRef.current && !isDragging) {
         targetRotationY += 0.006;
       }
 
@@ -271,12 +292,14 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
       mainGroup.rotation.y += (targetRotationY - mainGroup.rotation.y) * 0.08;
       mainGroup.rotation.x += (targetRotationX - mainGroup.rotation.x) * 0.08;
 
-      renderer.render(scene, camera);
+      const changed = dirty || rotatingRef.current || isDragging || Math.abs(targetRotationY - mainGroup.rotation.y) > 0.0001 || Math.abs(targetRotationX - mainGroup.rotation.x) > 0.0001;
+      if (changed) {renderer.render(scene, camera); dirty = false;}
     };
 
     animate();
 
     const resetCamera = () => {
+      dirty = true;
       targetRotationY = 0;
       targetRotationX = 0;
       camera.position.copy(initialCamPos);
@@ -284,6 +307,7 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
 
     let zoomed = false;
     const zoomCamera = () => {
+      dirty = true;
       zoomed = !zoomed;
       const targetZ = zoomed ? initialCamPos.z * 0.75 : initialCamPos.z;
       camera.position.z = targetZ;
@@ -308,6 +332,7 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
           renderer.setSize(w, h);
+          dirty = true;
         }
       }
     });
@@ -315,10 +340,14 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
 
     return () => {
       cancelAnimationFrame(animId);
+      container.removeEventListener('keydown', onKeyDown);
       resizeObserver.disconnect();
-      domElement.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      visibilityObserver.disconnect();
+      domElement.removeEventListener('pointercancel', onMouseUp);
+      domElement.removeEventListener('lostpointercapture', onMouseUp);
+      domElement.removeEventListener('pointerdown', onMouseDown);
+      window.removeEventListener('pointermove', onMouseMove);
+      window.removeEventListener('pointerup', onMouseUp);
 
       geometriesToDispose.forEach((g) => g.dispose());
       materialsToDispose.forEach((m) => m.dispose());
@@ -327,7 +356,7 @@ export const Asclepius3DExperience: React.FC<Asclepius3DExperienceProps> = ({
         container.removeChild(domElement);
       }
     };
-  }, [compact, interactive, isRotating]);
+  }, [compact, interactive]);
 
   if (webglError) {
     return (

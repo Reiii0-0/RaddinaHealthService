@@ -1,10 +1,11 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { DefektaItemDto } from '@shared/api-contracts';
-import { JwtAuthGuard } from '../../common';
+import { JwtAuthGuard, Roles, RolesGuard } from '../../common';
 import { DefektaService } from './defekta.service';
 
 @Controller('api/v1/procurement/defekta')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('OWNER', 'PHARMACIST')
 export class DefektaController {
   constructor(private readonly defektaService: DefektaService) {}
 

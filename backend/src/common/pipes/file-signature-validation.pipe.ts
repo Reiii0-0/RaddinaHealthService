@@ -8,14 +8,14 @@ import { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import { diskStorage } from 'multer';
-import { extname, join } from 'path';
+import { extname, join, resolve } from 'path';
 
 export const MAX_UPLOAD_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB (5.242.880 byte)
 
 export function createMulterDiskOptions(
   subfolder: 'medicines' | 'invoices',
 ): MulterOptions {
-  const destinationPath = join(process.cwd(), 'uploads', subfolder);
+  const destinationPath = resolve(process.env.UPLOAD_DIR || join(process.cwd(), 'uploads'), subfolder);
 
   return {
     storage: diskStorage({
@@ -122,6 +122,20 @@ export class FileSignatureValidationPipe
       );
     }
 
+    // Serve a canonical content extension even when an upload used an HTML/SVG filename.
+    const verifiedExtension = isPng ? '.png' : isJpeg ? '.jpg' : isWebp ? '.webp' : '.pdf';
+    if (file.path && extname(file.filename) !== verifiedExtension) {
+      const nextName = `${randomUUID()}${verifiedExtension}`;
+      const nextPath = join(resolve(file.path, '..'), nextName);
+      try {
+        fs.renameSync(file.path, nextPath);
+        file.filename = nextName;
+        file.path = nextPath;
+      } catch {
+        this.cleanupFileIfOnDisk(file);
+        throw new BadRequestException('Unggahan gagal disimpan. Server tidak dapat menormalkan jenis berkas. Unggah kembali berkas asli.');
+      }
+    }
     return file;
   }
 

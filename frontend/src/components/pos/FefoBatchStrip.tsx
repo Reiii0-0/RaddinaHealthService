@@ -76,14 +76,14 @@ export function FefoBatchStrip({
         {allocations.map((alloc: FefoBatchSliceDto, idx: number) => {
           const days = computeDaysUntilExpiry(alloc.expiryDate) ?? 180;
           const meta = getFreshnessMeta(days);
-          const pct = Math.max(8, Math.min(100, ((alloc.allocatedBaseQty || 0) / totalBase) * 100));
+          const pct = Math.min(100, ((alloc.allocatedBaseQty || 0) / totalBase) * 100);
 
           return (
             <div
               key={alloc.batchId || idx}
               style={{ width: `${pct}%` }}
               title={`Lot ${alloc.batchNumber} • ED: ${formatDateId(alloc.expiryDate)} (${days} hr) • Dipotong: ${alloc.allocatedBaseQty} ${baseUnit}`}
-              className={`relative flex items-center justify-center border-r-2 border-white last:border-r-0 ${meta.fillClass} text-[10px] text-ink font-semibold select-none`}
+              className={`relative flex items-center justify-center border-r border-white last:border-r-0 ${meta.fillClass} text-[10px] text-ink font-semibold select-none`}
             >
               {!compact && pct >= 25 && (
                 <span className="truncate px-1 tabular-nums">

@@ -8,6 +8,7 @@ import { ParetoEngine } from './pareto.engine';
 export interface ParetoRecalculateResponse {
   message: string;
   updatedCount: number;
+  days: number;
   summary: {
     classA: number;
     classB: number;
@@ -61,6 +62,7 @@ export class AnalyticsService {
     return {
       message: `Kalkulasi ulang klasifikasi Pareto ABC berhasil diselesaikan untuk ${items.length} obat aktif. Hasil pembaruan database mencatat ${classA} obat dalam Kelas A, ${classB} obat dalam Kelas B, dan ${classC} obat dalam Kelas C berdasarkan kontribusi omzet penjualan apotek.`,
       updatedCount: items.length,
+      days,
       summary,
       items,
     };

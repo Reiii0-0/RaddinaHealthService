@@ -294,6 +294,11 @@ export const usePosCartStore = create<PosCartState>((set) => ({
     set((state) => {
       const targetIdx = state.items.findIndex((item) => item.medicineId === oldMedicineId);
       const defaultUom = resolveDefaultUom(substituteMedicine);
+      if (targetIdx !== -1 && state.items[targetIdx].baseUnit.toLowerCase() !== substituteMedicine.baseUnit.toLowerCase()) {
+        throw new Error('Satuan dasar obat berbeda. Tambahkan obat pengganti dan tentukan jumlahnya secara manual.');
+      }
+      const baseQty = targetIdx === -1 ? 1 : state.items[targetIdx].qtyInUom * state.items[targetIdx].multiplierToBase;
+      if (baseQty % defaultUom.multiplierToBase !== 0) throw new Error('Jumlah dasar tidak sesuai kemasan pengganti. Pilih jumlah kemasan secara manual.');
       const replacement: PosCartItem = {
         medicineId: substituteMedicine.id,
         sku: substituteMedicine.sku,
@@ -304,7 +309,9 @@ export const usePosCartStore = create<PosCartState>((set) => ({
         classification: substituteMedicine.classification,
         totalActiveStockBaseUnit: substituteMedicine.totalActiveStockBaseUnit,
         uomUnitName: defaultUom.unitName,
-        qtyInUom: targetIdx !== -1 ? state.items[targetIdx].qtyInUom : 1,
+        qtyInUom: targetIdx !== -1
+          ? (state.items[targetIdx].qtyInUom * state.items[targetIdx].multiplierToBase) / defaultUom.multiplierToBase
+          : 1,
         multiplierToBase: defaultUom.multiplierToBase,
         sellingPriceRegular: defaultUom.sellingPriceRegular,
         sellingPricePartner: defaultUom.sellingPricePartner,
@@ -340,6 +347,7 @@ export const usePosCartStore = create<PosCartState>((set) => ({
 
   clearCart: () =>
     set({
+      pricingTier: 'REGULAR',
       items: [],
       selectedIndex: 0,
       customerName: '',

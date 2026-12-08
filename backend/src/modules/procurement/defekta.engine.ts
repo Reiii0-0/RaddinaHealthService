@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, gt, gte, sql } from 'drizzle-orm';
 import { DefektaItemDto } from '@shared/api-contracts';
+import { addJakartaDaysIso, SQL_JAKARTA_TODAY } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   medicineBatches,
@@ -60,7 +61,7 @@ export class DefektaEngine {
       salesMap.set(row.medicineId, Number(row.soldLast30DaysBase) || 0);
     }
 
-    // 3. Stok aktif saat ini yang layak jual (currentStock > 0 dan expiryDate > CURRENT_DATE)
+    // 3. Stok aktif saat ini yang layak jual (currentStock > 0 dan expiryDate > hari bisnis Asia/Jakarta)
     const stockRows = await this.db
       .select({
         medicineId: medicineBatches.medicineId,
@@ -70,7 +71,7 @@ export class DefektaEngine {
       .where(
         and(
           gt(medicineBatches.currentStock, 0),
-          sql`${medicineBatches.expiryDate}::date > CURRENT_DATE`,
+          sql`${medicineBatches.expiryDate}::date > ${SQL_JAKARTA_TODAY}`,
         ),
       )
       .groupBy(medicineBatches.medicineId);
@@ -118,7 +119,7 @@ export class DefektaEngine {
     }
 
     // 5. Cari rekomendasi PBF termurah untuk setiap kandidat Defekta
-    const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    const ninetyDaysAgoIso = addJakartaDaysIso(-90);
     const result: DefektaItemDto[] = [];
 
     for (const candidate of defektaCandidates) {
@@ -131,7 +132,7 @@ export class DefektaEngine {
         recommendedOrderQty,
       } = candidate;
 
-      // Kueri PBF dalam 90 hari terakhir
+      // Kueri PBF dalam 90 hari terakhir (Asia/Jakarta)
       let supplierRows = await this.db
         .select({
           supplierId: suppliers.id,
@@ -150,7 +151,7 @@ export class DefektaEngine {
           and(
             eq(pbfInvoiceItems.medicineId, med.id),
             eq(suppliers.isActive, true),
-            gte(pbfInvoices.invoiceDate, ninetyDaysAgo.toISOString().slice(0, 10)),
+            gte(pbfInvoices.invoiceDate, ninetyDaysAgoIso),
           ),
         )
         .orderBy(

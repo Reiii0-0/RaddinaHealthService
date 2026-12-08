@@ -1,6 +1,8 @@
+import { Transform } from 'class-transformer';
 import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class CreateCategoryDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi nama kategori gagal. Kolom name wajib berupa teks (string) dengan panjang maksimal 120 karakter. Silakan isi nama kategori obat seperti Antibiotik atau Analgesik.',
@@ -16,6 +18,7 @@ export class CreateCategoryDto {
   name!: string;
 
   @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:
       'Validasi deskripsi kategori gagal. Kolom description wajib berupa teks (string). Silakan isi deskripsi berupa kalimat teks atau kosongkan kolom ini.',

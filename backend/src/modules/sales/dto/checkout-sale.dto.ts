@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsIn,
@@ -6,6 +7,8 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -33,6 +36,7 @@ export class CheckoutSaleDto implements CheckoutSaleRequestDto {
     message:
       'Validasi identitas pelanggan gagal. Kolom customerName harus berupa teks nama lengkap pelanggan. Silakan masukkan nama pelanggan dengan format yang benar.',
   })
+  @MaxLength(255, { message: 'Nama pelanggan melebihi 255 karakter. Ringkas nama pelanggan.' })
   customerName?: string;
 
   @IsNotEmpty({
@@ -53,7 +57,20 @@ export class CheckoutSaleDto implements CheckoutSaleRequestDto {
     message:
       'Validasi jumlah bayar gagal. Nominal pembayaran (amountPaid) tidak boleh bernilai negatif. Silakan masukkan nominal pembayaran kasir yang valid.',
   })
+  @Max(Number.MAX_SAFE_INTEGER, { message: 'Pembayaran melampaui batas angka aman. Periksa nominal pembayaran.' })
   amountPaid!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  @IsNotEmpty()
+  idempotencyKey?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  expectedTotal?: number;
 
   @IsArray({
     message:
@@ -63,6 +80,7 @@ export class CheckoutSaleDto implements CheckoutSaleRequestDto {
     message:
       'Validasi transaksi kosong gagal. Transaksi kasir minimal harus memuat 1 item obat untuk dapat diselesaikan. Silakan tambahkan obat ke keranjang belanja.',
   })
+  @ArrayMaxSize(200, { message: 'Keranjang memuat lebih dari 200 item. Pisahkan transaksi.' })
   @ValidateNested({ each: true })
   @Type(() => CartItemDto)
   items!: CartItemDto[];
