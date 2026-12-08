@@ -109,6 +109,7 @@ export class UsersService {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
+      bio: user.bio ?? null,
       role: user.role,
       noSipa: user.noSipa ?? null,
       sipaExpiryDate: user.sipaExpiryDate ?? null,

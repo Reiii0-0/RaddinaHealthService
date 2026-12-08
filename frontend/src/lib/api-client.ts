@@ -1,8 +1,11 @@
 import {
   API_ROUTES,
   type AuthConfigDto,
+  type ActiveAlertsResponseDto,
+  type FinancialReportDto,
   type AuthTokenResponseDto,
   type AuthUserDto,
+  type CreateExpenseRequestDto,
   type BatchExpiryStatus,
   type BatchStockItemDto,
   type CheckoutSaleRequestDto,
@@ -515,6 +518,8 @@ export const authApi = {
     ),
   logout: () => apiClient.post<{ message?: string }>(API_ROUTES.AUTH.LOGOUT),
   me: () => apiClient.get<AuthUserDto>(API_ROUTES.AUTH.ME),
+  updateBio: (bio: string | null) =>
+    apiClient.patch<AuthUserDto>(API_ROUTES.AUTH.UPDATE_PROFILE, { bio }),
 };
 
 export const usersApi = {
@@ -730,6 +735,8 @@ export const salesApi = {
 };
 
 export const analyticsApi = {
+  getFinancialReport: (params: { dateFrom: string; dateTo: string }) =>
+    apiClient.get<FinancialReportDto>(API_ROUTES.ANALYTICS.FINANCIAL_REPORT, params),
   getPareto: async (params?: { days?: number }) => {
     const res = await apiClient.get<
       | ParetoItemAnalyticsDto[]
@@ -742,6 +749,13 @@ export const analyticsApi = {
       | ParetoItemAnalyticsDto[]
       | { items: ParetoItemAnalyticsDto[]; updatedCount?: number; totalRevenue?: number }
     >(API_ROUTES.ANALYTICS.RECALCULATE_PARETO, {}, { params: { days: body?.days ?? 90 } }),
+};
+
+export const expensesApi = {
+  list: (params: { dateFrom: string; dateTo: string }) =>
+    apiClient.get<FinancialReportDto['expenses']>(API_ROUTES.EXPENSES.LIST, params),
+  create: (dto: CreateExpenseRequestDto) =>
+    apiClient.post<FinancialReportDto['expenses'][number]>(API_ROUTES.EXPENSES.CREATE, dto),
 };
 
 export const procurementApi = {
@@ -766,6 +780,7 @@ export const procurementApi = {
 };
 
 export const notificationsApi = {
+  active: () => apiClient.get<ActiveAlertsResponseDto>(API_ROUTES.NOTIFICATIONS.ACTIVE),
   sendNearExpiryDigest: (body?: { recipientEmail?: string; thresholdDays?: number }) =>
     apiClient.post<{ sent?: boolean; message?: string; batchCount?: number }>(
       API_ROUTES.NOTIFICATIONS.NEAR_EXPIRY_DIGEST,

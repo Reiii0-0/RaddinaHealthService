@@ -1,5 +1,6 @@
 import {
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Inject,
@@ -7,11 +8,22 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { and, asc, eq, gt, sql } from 'drizzle-orm';
-import { BatchExpiryStatus, BatchStockItemDto } from '@shared/api-contracts';
+import { and, asc, count, eq, gt, sql } from 'drizzle-orm';
+import {
+  ActiveAlertDto,
+  ActiveAlertsResponseDto,
+  BatchExpiryStatus,
+  BatchStockItemDto,
+} from '@shared/api-contracts';
 import { CurrentUser, JwtAuthGuard, JwtUserPayload, Roles, RolesGuard, SQL_JAKARTA_TODAY } from '../../common';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
-import { medicineBatches, medicines, suppliers } from '../../db/schema';
+import {
+  medicineBatches,
+  medicines,
+  pbfInvoices,
+  suppliers,
+  users,
+} from '../../db/schema';
 import { MailService } from './mail.service';
 
 export interface NearExpiryDigestResponse {
@@ -28,6 +40,164 @@ export class NotificationsController {
     @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
     private readonly mailService: MailService,
   ) {}
+
+  /**
+   * Returns current operational alerts derived from live records. This is a
+   * snapshot, not a persisted inbox: `activeCount` counts alert groups, not
+   * unread items.
+   */
+  @Get()
+  async getActiveAlerts(
+    @CurrentUser() user: JwtUserPayload,
+  ): Promise<ActiveAlertsResponseDto> {
+    const activeStock = sql`(SELECT coalesce(sum(mb.current_stock), 0) FROM medicine_batches mb WHERE mb.medicine_id = ${medicines.id} AND mb.expiry_date > ${SQL_JAKARTA_TODAY})`;
+
+    const [lowStockRows, outOfStockRows, nearExpiryRows] = await Promise.all([
+      this.db
+        .select({ affectedCount: count() })
+        .from(medicines)
+        .where(
+          and(
+            eq(medicines.isActive, true),
+            sql`${activeStock} > 0 AND ${activeStock} <= ${medicines.minStockBaseUnit}`,
+          ),
+        ),
+      this.db
+        .select({ affectedCount: count() })
+        .from(medicines)
+        .where(and(eq(medicines.isActive, true), sql`${activeStock} = 0`)),
+      this.db
+        .select({ affectedCount: count() })
+        .from(medicineBatches)
+        .innerJoin(medicines, eq(medicineBatches.medicineId, medicines.id))
+        .where(
+          and(
+            eq(medicines.isActive, true),
+            gt(medicineBatches.currentStock, 0),
+            sql`(${medicineBatches.expiryDate}::date - ${SQL_JAKARTA_TODAY})::int BETWEEN 1 AND 90`,
+          ),
+        ),
+    ]);
+
+    const items: ActiveAlertDto[] = [];
+    const lowStockCount = Number(lowStockRows[0]?.affectedCount ?? 0);
+    const outOfStockCount = Number(outOfStockRows[0]?.affectedCount ?? 0);
+    const nearExpiryCount = Number(nearExpiryRows[0]?.affectedCount ?? 0);
+
+    if (outOfStockCount > 0) {
+      items.push({
+        id: 'out-of-stock',
+        type: 'OUT_OF_STOCK',
+        severity: 'urgent',
+        title: 'Obat kehabisan stok',
+        detail: `${outOfStockCount} obat aktif tidak memiliki stok layak jual.`,
+        affectedCount: outOfStockCount,
+        href: '/medicines?stockStatus=EMPTY',
+      });
+    }
+    if (lowStockCount > 0) {
+      items.push({
+        id: 'low-stock',
+        type: 'LOW_STOCK',
+        severity: 'warning',
+        title: 'Stok obat menipis',
+        detail: `${lowStockCount} obat aktif berada pada atau di bawah batas stok minimum.`,
+        affectedCount: lowStockCount,
+        href: '/medicines?stockStatus=LOW',
+      });
+    }
+    if (nearExpiryCount > 0) {
+      items.push({
+        id: 'near-expiry',
+        type: 'NEAR_EXPIRY',
+        severity: 'warning',
+        title: 'Batch mendekati kedaluwarsa',
+        detail: `${nearExpiryCount} batch berstok positif kedaluwarsa dalam 90 hari.`,
+        affectedCount: nearExpiryCount,
+        href: '/medicines?stockStatus=NEAR_ED',
+      });
+    }
+
+    if (user.role === 'OWNER' || user.role === 'PHARMACIST') {
+      const [unpaidRows, overdueRows] = await Promise.all([
+        this.db
+          .select({ affectedCount: count() })
+          .from(pbfInvoices)
+          .where(eq(pbfInvoices.paymentStatus, 'UNPAID')),
+        this.db
+          .select({ affectedCount: count() })
+          .from(pbfInvoices)
+          .where(
+            and(
+              eq(pbfInvoices.paymentStatus, 'UNPAID'),
+              sql`${pbfInvoices.dueDate} < ${SQL_JAKARTA_TODAY}`,
+            ),
+          ),
+      ]);
+      const unpaidCount = Number(unpaidRows[0]?.affectedCount ?? 0);
+      const overdueCount = Number(overdueRows[0]?.affectedCount ?? 0);
+
+      if (unpaidCount > 0) {
+        items.push({
+          id: 'unpaid-invoice',
+          type: 'UNPAID_INVOICE',
+          severity: overdueCount > 0 ? 'urgent' : 'warning',
+          title: overdueCount > 0 ? 'Tagihan jatuh tempo' : 'Tagihan belum dibayar',
+          detail:
+            overdueCount > 0
+              ? `${overdueCount} dari ${unpaidCount} faktur belum dibayar telah melewati jatuh tempo.`
+              : `${unpaidCount} faktur pemasok menunggu pembayaran.`,
+          affectedCount: unpaidCount,
+          href: '/invoices?paymentStatus=UNPAID',
+        });
+      }
+    }
+
+    if (user.role === 'OWNER') {
+      const [expiredRows, upcomingRows] = await Promise.all([
+        this.db
+          .select({ affectedCount: count() })
+          .from(users)
+          .where(
+            and(
+              eq(users.isActive, true),
+              eq(users.role, 'PHARMACIST'),
+              sql`${users.sipaExpiryDate} IS NOT NULL AND ${users.sipaExpiryDate} < ${SQL_JAKARTA_TODAY}`,
+            ),
+          ),
+        this.db
+          .select({ affectedCount: count() })
+          .from(users)
+          .where(
+            and(
+              eq(users.isActive, true),
+              eq(users.role, 'PHARMACIST'),
+              sql`${users.sipaExpiryDate} BETWEEN ${SQL_JAKARTA_TODAY} AND ${SQL_JAKARTA_TODAY} + 30`,
+            ),
+          ),
+      ]);
+      const expiredCount = Number(expiredRows[0]?.affectedCount ?? 0);
+      const upcomingCount = Number(upcomingRows[0]?.affectedCount ?? 0);
+      const sipaCount = expiredCount + upcomingCount;
+
+      if (sipaCount > 0) {
+        items.push({
+          id: 'sipa-expiry',
+          type: 'SIPA_EXPIRY',
+          severity: expiredCount > 0 ? 'urgent' : 'warning',
+          title: expiredCount > 0 ? 'SIPA apoteker kedaluwarsa' : 'SIPA segera kedaluwarsa',
+          detail:
+            expiredCount > 0
+              ? `${expiredCount} SIPA sudah kedaluwarsa${upcomingCount > 0 ? `; ${upcomingCount} lainnya habis dalam 30 hari` : ''}.`
+              : `${upcomingCount} SIPA apoteker habis dalam 30 hari.`,
+          affectedCount: sipaCount,
+          href: '/users',
+        });
+      }
+    }
+
+    return { activeCount: items.length, items };
+  }
 
   @Post('near-expiry-digest')
   @HttpCode(HttpStatus.OK)

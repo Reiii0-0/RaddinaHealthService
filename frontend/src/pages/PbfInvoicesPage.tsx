@@ -71,6 +71,10 @@ export const PbfInvoicesPage: React.FC = () => {
 
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(25);
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'UNPAID' | 'PAID'>(() => {
+    const requested = new URLSearchParams(window.location.search).get('paymentStatus');
+    return requested === 'UNPAID' || requested === 'PAID' ? requested : 'ALL';
+  });
   const [meta, setMeta] = useState({ page: 1, limit: 25, totalItems: 0, totalPages: 1 });
   const [loadError, setLoadError] = useState('');
   const [medicineSearch, setMedicineSearch] = useState('');
@@ -129,7 +133,7 @@ export const PbfInvoicesPage: React.FC = () => {
 
   useEffect(() => {
     loadInitialData();
-  }, [page, limit]);
+  }, [page, limit, paymentFilter]);
 
   const loadInitialData = async () => {
     const current = ++requestId.current;
@@ -137,7 +141,7 @@ export const PbfInvoicesPage: React.FC = () => {
     setIsLoading(true);
     try {
       const [invData, supData, medData] = await Promise.all([
-        invoicesApi.list({ page, limit }),
+        invoicesApi.list({ page, limit, paymentStatus: paymentFilter === 'ALL' ? '' : paymentFilter }),
         suppliersApi.list({ limit: 100 }),
         medicinesApi.list({ limit: 100 }),
       ]);
@@ -512,6 +516,18 @@ export const PbfInvoicesPage: React.FC = () => {
             </button>
           )}
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-sm text-ink-soft">
+          Status pembayaran
+          <select value={paymentFilter} onChange={(event) => { setPaymentFilter(event.target.value as 'ALL' | 'UNPAID' | 'PAID'); setPage(1); }} className="h-10 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none" aria-label="Filter status pembayaran faktur">
+            <option value="ALL">Semua status</option>
+            <option value="UNPAID">Belum lunas</option>
+            <option value="PAID">Lunas</option>
+          </select>
+        </label>
+        {paymentFilter !== 'ALL' && <button type="button" onClick={() => setPaymentFilter('ALL')} className="min-h-10 rounded-control px-3 text-sm font-semibold text-action hover:bg-hover">Hapus filter</button>}
       </div>
 
       {loadError && (

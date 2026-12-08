@@ -213,6 +213,24 @@ export class AuthService {
     return this.toAuthUserDto(user);
   }
 
+  async updateMyBio(userId: string, bio: string | null): Promise<AuthUserDto> {
+    const trimmedBio = bio?.trim() ?? '';
+    const normalizedBio = trimmedBio.length > 0 ? trimmedBio : null;
+    const [updatedUser] = await this.db
+      .update(users)
+      .set({ bio: normalizedBio, updatedAt: new Date() })
+      .where(eq(users.id, userId))
+      .returning();
+
+    if (!updatedUser) {
+      throw new UnauthorizedException(
+        'Pembaruan bio gagal karena akun staf tidak lagi tersedia. Masuk kembali ke aplikasi.',
+      );
+    }
+
+    return this.toAuthUserDto(updatedUser);
+  }
+
   toAuthUserDto(user: UserRow): AuthUserDto {
     const hasNonEmptySipa =
       typeof user.noSipa === 'string' && user.noSipa.trim().length > 0;
@@ -227,6 +245,7 @@ export class AuthService {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
+      bio: user.bio ?? null,
       role: user.role,
       noSipa: user.noSipa ?? null,
       sipaExpiryDate: user.sipaExpiryDate ?? null,

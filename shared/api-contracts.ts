@@ -14,9 +14,86 @@ export type ParetoClass = 'A' | 'B' | 'C';
 export type PricingTier = 'REGULAR' | 'PARTNER';
 export type PaymentMethod = 'CASH' | 'QRIS' | 'DEBIT';
 export type PaymentStatus = 'UNPAID' | 'PAID';
+export type ExpenseCategory = 'RENT' | 'UTILITIES' | 'SALARY' | 'SUPPLIES' | 'TRANSPORT' | 'MAINTENANCE' | 'TAX' | 'OTHER';
 export type StockMovementType = 'IN_INVOICE' | 'OUT_SALE' | 'ADJUSTMENT';
 export type BatchExpiryStatus = 'ACTIVE' | 'NEAR_EXPIRY' | 'EXPIRED';
 export type PurchaseOrderStatus = 'ISSUED' | 'SENT_EMAIL' | 'RECEIVED';
+export type ActiveAlertType =
+  | 'LOW_STOCK'
+  | 'OUT_OF_STOCK'
+  | 'NEAR_EXPIRY'
+  | 'UNPAID_INVOICE'
+  | 'SIPA_EXPIRY';
+
+export interface ActiveAlertDto {
+  id: string;
+  type: ActiveAlertType;
+  severity: 'urgent' | 'warning';
+  title: string;
+  detail: string;
+  affectedCount: number;
+  href: string;
+}
+
+export interface ActiveAlertsResponseDto {
+  activeCount: number;
+  items: ActiveAlertDto[];
+}
+
+export interface FinancialReportDto {
+  period: { dateFrom: string; dateTo: string; timeZone: 'Asia/Jakarta' };
+  summary: {
+    revenue: number;
+    costOfGoodsSold: number;
+    grossProfit: number;
+    grossMarginPercent: number;
+    transactionCount: number;
+    averageTransactionValue: number;
+    purchaseTotal: number;
+    expenseTotal: number;
+    operatingResultAfterRecordedExpenses: number;
+    unpaidInvoiceTotal: number;
+    overdueInvoiceTotal: number;
+    unpaidInvoiceCount: number;
+    overdueInvoiceCount: number;
+  };
+  dailyTrend: Array<{
+    date: string;
+    revenue: number;
+    costOfGoodsSold: number;
+    grossProfit: number;
+    transactions: number;
+  }>;
+  paymentBreakdown: Array<{ method: PaymentMethod; transactions: number; revenue: number }>;
+  topProducts: Array<{
+    medicineId: string;
+    medicineName: string;
+    sku: string;
+    quantityBase: number;
+    revenue: number;
+    costOfGoodsSold: number;
+    grossProfit: number;
+  }>;
+  purchasesByDay: Array<{ date: string; total: number; count: number }>;
+  expenses: Array<{
+    id: string;
+    expenseDate: string;
+    category: ExpenseCategory;
+    description: string;
+    amount: number;
+    paymentMethod: PaymentMethod;
+    recordedByFullName: string;
+  }>;
+  outstandingInvoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    supplierName: string;
+    invoiceDate: string;
+    dueDate: string;
+    totalAmount: number;
+    paymentStatus: PaymentStatus;
+  }>;
+}
 
 export const API_ROUTES = {
   HEALTH: '/api/v1/health',
@@ -27,6 +104,7 @@ export const API_ROUTES = {
     REFRESH: '/api/v1/auth/refresh',
     LOGOUT: '/api/v1/auth/logout',
     ME: '/api/v1/auth/me',
+    UPDATE_PROFILE: '/api/v1/auth/me',
   },
   USERS: {
     LIST: '/api/v1/users',
@@ -70,6 +148,11 @@ export const API_ROUTES = {
   ANALYTICS: {
     PARETO: '/api/v1/analytics/pareto',
     RECALCULATE_PARETO: '/api/v1/analytics/pareto/recalculate',
+    FINANCIAL_REPORT: '/api/v1/analytics/financial-report',
+  },
+  EXPENSES: {
+    LIST: '/api/v1/expenses',
+    CREATE: '/api/v1/expenses',
   },
   PROCUREMENT: {
     DEFEKTA: '/api/v1/procurement/defekta',
@@ -78,9 +161,18 @@ export const API_ROUTES = {
     RESEND_PURCHASE_ORDER: (id: string) => `/api/v1/procurement/purchase-orders/${id}/resend`,
   },
   NOTIFICATIONS: {
+    ACTIVE: '/api/v1/notifications',
     NEAR_EXPIRY_DIGEST: '/api/v1/notifications/near-expiry-digest',
   },
 } as const;
+
+export interface CreateExpenseRequestDto {
+  expenseDate: string;
+  category: ExpenseCategory;
+  description: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+}
 
 export interface AuthConfigDto {
   registrationMode: 'demo_open' | 'owner_managed';
@@ -98,6 +190,7 @@ export interface AuthUserDto {
   id: string;
   email: string;
   fullName: string;
+  bio: string | null;
   role: UserRole;
   noSipa: string | null;
   sipaExpiryDate: string | null;

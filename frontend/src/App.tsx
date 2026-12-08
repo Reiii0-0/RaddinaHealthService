@@ -32,6 +32,9 @@ const ParetoDefektaPage = lazy(() =>
 const UsersSipaPage = lazy(() =>
   import('@/pages/UsersSipaPage').then((module) => ({ default: module.UsersSipaPage })),
 );
+const FinancialReportsPage = lazy(() =>
+  import('@/pages/FinancialReportsPage').then((module) => ({ default: module.FinancialReportsPage })),
+);
 
 class PageBoundary extends React.Component<
   { children: React.ReactNode },
@@ -191,6 +194,7 @@ export default function App() {
                 />
               )}
               {isAllowed && resolvedModule === 'users-sipa' && <UsersSipaPage />}
+              {isAllowed && resolvedModule === 'financial-report' && <FinancialReportsPage />}
             </AppShell>
           )}
         </Suspense>

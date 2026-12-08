@@ -64,7 +64,12 @@ export const MedicinesPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedPareto, setSelectedPareto] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StockStatusFilter>('ALL');
+  const [statusFilter, setStatusFilter] = useState<StockStatusFilter>(() => {
+    const requested = new URLSearchParams(window.location.search).get('stockStatus');
+    return requested === 'LOW' || requested === 'EMPTY' || requested === 'NEAR_ED'
+      ? requested
+      : 'ALL';
+  });
 
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingMedicine, setEditingMedicine] = useState<MedicineSummaryDto | null>(null);

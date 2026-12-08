@@ -552,6 +552,7 @@ export function applyWorstCaseUsers(items: AuthUserDto[]): AuthUserDto[] {
         id: 'worst-user-01',
         email: WORST_CASE_VALUES.longUnbreakableEmail,
         fullName: 'apt. Aleksandra Wiśniewska-Kowalczyk, S.Farm., M.Farm.Klin.',
+        bio: null,
         role: 'PHARMACIST',
         noSipa: WORST_CASE_VALUES.expiredSipaNumber,
         sipaExpiryDate: WORST_CASE_VALUES.expiredSipaDate,

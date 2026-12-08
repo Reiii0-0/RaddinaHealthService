@@ -14,6 +14,7 @@ import { SalesModule } from './modules/sales/sales.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
 import { MailModule } from './modules/mail/mail.module';
+import { ExpensesModule } from './modules/expenses/expenses.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -35,6 +36,7 @@ import { HealthController } from './health.controller';
     AnalyticsModule,
     ProcurementModule,
     MailModule,
+    ExpensesModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

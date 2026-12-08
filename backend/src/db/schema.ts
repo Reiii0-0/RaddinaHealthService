@@ -52,6 +52,17 @@ export const paymentMethodEnum = pgEnum('payment_method', [
   'DEBIT',
 ]);
 
+export const expenseCategoryEnum = pgEnum('expense_category', [
+  'RENT',
+  'UTILITIES',
+  'SALARY',
+  'SUPPLIES',
+  'TRANSPORT',
+  'MAINTENANCE',
+  'TAX',
+  'OTHER',
+]);
+
 export const poStatusEnum = pgEnum('po_status', [
   'ISSUED',
   'SENT_EMAIL',
@@ -67,6 +78,7 @@ export const users = pgTable('users', {
   email: varchar('email', { length: 255 }).notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   fullName: varchar('full_name', { length: 255 }).notNull(),
+  bio: varchar('bio', { length: 500 }),
   role: userRoleEnum('role').notNull().default('CASHIER'),
   noSipa: varchar('no_sipa', { length: 100 }),
   sipaExpiryDate: date('sipa_expiry_date'),
@@ -360,6 +372,28 @@ export const saleItemBatchAllocations = pgTable(
       'chk_allocated_base_qty_positive',
       sql`${table.allocatedBaseQty} > 0`,
     ),
+  ],
+);
+
+export const expenseEntries = pgTable(
+  'expense_entries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    expenseDate: date('expense_date').notNull(),
+    category: expenseCategoryEnum('category').notNull(),
+    description: varchar('description', { length: 255 }).notNull(),
+    amount: bigint('amount', { mode: 'number' }).notNull(),
+    paymentMethod: paymentMethodEnum('payment_method').notNull(),
+    recordedByUserId: uuid('recorded_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_expense_entries_date').on(table.expenseDate),
+    check('chk_expense_entries_amount_positive', sql`${table.amount} > 0`),
   ],
 );
 

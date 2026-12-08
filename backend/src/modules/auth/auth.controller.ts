@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -23,6 +24,7 @@ import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { RegisterDto } from './dto/register.dto';
+import { UpdateMyBioDto } from './dto/update-my-bio.dto';
 
 @Controller('api/v1/auth')
 export class AuthController {
@@ -74,5 +76,15 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async getMe(@CurrentUser() user: JwtUserPayload): Promise<AuthUserDto> {
     return this.authService.getMe(user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('me')
+  @HttpCode(HttpStatus.OK)
+  async updateMyBio(
+    @CurrentUser() user: JwtUserPayload,
+    @Body() dto: UpdateMyBioDto,
+  ): Promise<AuthUserDto> {
+    return this.authService.updateMyBio(user.id, dto.bio);
   }
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { RaddinaMark } from '@/components/shared/RaddinaMark';
 import { toast } from 'sonner';
 import type { AuthConfigDto } from '@shared/api-contracts';
 import { ApiError, authApi } from '@/lib/api-client';
@@ -125,7 +126,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         <div className="mx-auto w-full max-w-[400px]">
           <div className="mb-10 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-control bg-nav text-nav-ink">
-              <ShieldCheck className="h-5 w-5" strokeWidth={1.75} />
+              <RaddinaMark className="h-5 w-5" />
             </div>
             <div>
               <div className="text-base font-bold text-ink">Raddina Health Service</div>
@@ -270,29 +271,31 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
 
       <aside
         aria-label="Informasi pengelolaan akun Raddina Health Service"
-        className="hidden flex-1 flex-col justify-between border-l border-white/15 bg-nav p-12 text-nav-ink lg:flex xl:p-16"
+        className="relative isolate hidden flex-1 flex-col justify-between overflow-hidden border-l border-white/15 bg-nav p-12 text-nav-ink lg:flex xl:p-16"
       >
-        <div className="flex items-center gap-3">
-          <svg
-            width="44"
-            height="44"
-            viewBox="0 0 44 44"
-            fill="none"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <rect width="44" height="44" rx="10" fill="#EFE3D0" />
-            <rect x="18" y="10" width="8" height="24" rx="2" fill="#234436" />
-            <rect x="10" y="18" width="24" height="8" rx="2" fill="#234436" />
-            <circle cx="22" cy="22" r="3" fill="#DCE7DA" />
-          </svg>
+        <img
+          src="/images/pharmacy-workbench.webp"
+          alt=""
+          aria-hidden="true"
+          loading="lazy"
+          decoding="async"
+          className="absolute inset-0 h-full w-full object-cover brightness-[0.55] saturate-[0.75]"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-[#234436]/40 via-[#234436]/65 to-[#234436]/75"
+        />
+        <div className="relative z-10 flex items-center gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-control bg-[#EFE3D0] text-[#234436]">
+            <RaddinaMark className="h-7 w-7" />
+          </span>
           <div>
             <div className="text-sm font-semibold text-nav-ink">Raddina Health Service</div>
             <div className="text-xs text-nav-ink/75">Pengelolaan akses staf apotek</div>
           </div>
         </div>
 
-        <div className="my-auto max-w-md space-y-8 py-12">
+        <div className="relative z-10 my-auto max-w-md space-y-8 py-12">
           <div>
             <h2 className="text-3xl font-semibold leading-tight tracking-tight text-nav-ink">
               Akses terpisah sesuai tanggung jawab klinis
@@ -312,7 +315,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           </ul>
         </div>
 
-        <div className="border-t border-white/15 pt-5">
+        <div className="relative z-10 border-t border-white/15 pt-5">
           <div className="font-serif text-base italic tracking-wide text-[#EFE3D0]">
             Salus Aegroti Suprema Lex
           </div>
