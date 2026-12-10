@@ -1,31 +1,18 @@
 # Raddina Health Service (RHS) Documentation
 
-This directory contains technical documentation for Raddina Health Service (RHS). The files are formatted in standard Markdown with optional support for Obsidian notes, visual canvases, and metadata bases.
+This directory contains the technical documentation for **Raddina Health Service (RHS)**. Every document reflects the implemented codebase and database schema.
 
-## Main Entry Points
+## Documentation Index
 
-- [System Overview](APP_OVERVIEW.md): Comprehensive architectural breakdown, database models, and domain workflows.
-- [REST API Specification](API_spec.md): Complete reference for all 30+ endpoints, authorization rules, and JSON payloads.
-- [Entity-Relationship Diagram](ERD.mmd): Mermaid ERD representing the PostgreSQL database schema.
-- [Architecture Canvas](architecture.canvas): Visual map of fullstack system components and data flows.
-- [Knowledge Base Index](index.md): Map of content connecting all domain modules.
-
-## Directory Layout
-
-```
-docs/
-├── APP_OVERVIEW.md           # Comprehensive architectural reference
-├── API_spec.md               # REST API v1 endpoint specifications
-├── ERD.mmd                   # Mermaid relational database diagram
-├── index.md                  # Map of content and documentation index
-├── modules.base              # Metadata view for subsystem documentation
-├── architecture.canvas       # Visual system architecture map
-└── modules/                  # Technical notes for specific subsystems
-    ├── auth-rbac-sipa.md     # Authentication, RBAC, and SIPA license rules
-    ├── catalog-multi-uom.md  # Master medicine catalog and Multi-UOM conversions
-    ├── pbf-invoices-stockcards.md # Supplier invoices and append-only stock cards
-    ├── sales-pos-fefo.md     # Point-of-sale station and FEFO batch allocation
-    ├── pareto-defekta-spel.md# Pareto ABC 80/20, Defekta, and purchase orders
-    ├── threejs-bio-intelligence.md # WebGL 3D dosage inspection
-    └── design-system.md      # UI design system and freshness palette
-```
+| Document | Scope |
+| :--- | :--- |
+| [PRODUCT.md](PRODUCT.md) | Product scope, target users, and verification boundaries |
+| [USE_CASES.md](USE_CASES.md) | Actors, use case diagram, permission matrix, and sequence flows (UC-01 to UC-11) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System context, container topology, request lifecycle, concurrency, and security layers |
+| [BUSINESS_RULES.md](BUSINESS_RULES.md) | FEFO allocation, Multi-UOM pricing, lot cost, Pareto ABC, Defekta, SIPA, and financial report formulas |
+| [DATABASE.md](DATABASE.md) | Entity-relationship diagram, 16-table dictionary, enums, and migrations |
+| [ERD.mmd](ERD.mmd) | Standalone Mermaid ERD |
+| [API_spec.md](API_spec.md) | REST API v1 endpoint directory, request/response contracts, and error envelopes |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Environment variables, Docker Compose (`compose.prod.yml`), Caddyfile, and operations |
+| [TESTING.md](TESTING.md) | E2E testing strategy, disposable DB runner, and latest verification results |
+| [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) | Visual tokens, typography, freshness band, and 80 mm thermal receipt layout |

@@ -4,6 +4,7 @@ erDiagram
     users ||--o{ stock_cards : "mencatat mutasi"
     users ||--o{ sales_transactions : "melayani transaksi"
     users ||--o{ purchase_orders : "menerbitkan SP-el"
+    users ||--o{ expense_entries : "mencatat pengeluaran"
 
     categories ||--o{ medicines : "mengelompokkan"
 
@@ -33,6 +34,7 @@ erDiagram
         varchar_255 email UK "NOT NULL"
         text password_hash "NOT NULL"
         varchar_255 full_name "NOT NULL"
+        varchar_500 bio "NULLABLE"
         user_role role "OWNER | PHARMACIST | CASHIER"
         varchar_100 no_sipa "NULLABLE"
         date sipa_expiry_date "NULLABLE"
@@ -190,6 +192,8 @@ erDiagram
     purchase_orders {
         uuid id PK
         varchar_64 sp_number UK "NOT NULL"
+        varchar_256 idempotency_key UK "NULLABLE; kunci percobaan penerbitan"
+        varchar_64 request_hash "NULLABLE; SHA-256 isi pesanan"
         uuid supplier_id FK "ON DELETE RESTRICT"
         uuid pharmacist_id FK "ON DELETE RESTRICT"
         varchar_100 pharmacist_sipa_snapshot "NOT NULL"
@@ -205,4 +209,15 @@ erDiagram
         uuid medicine_id FK "ON DELETE RESTRICT"
         integer ordered_base_qty "CHECK > 0"
         numeric_14_4 estimated_unit_cost "NULLABLE"
+    }
+
+    expense_entries {
+        uuid id PK
+        date expense_date "NOT NULL; INDEX"
+        expense_category category "RENT | UTILITIES | SALARY | SUPPLIES | TRANSPORT | MAINTENANCE | TAX | OTHER"
+        varchar_255 description "NOT NULL"
+        bigint amount "CHECK > 0"
+        payment_method payment_method "CASH | QRIS | DEBIT"
+        uuid recorded_by_user_id FK "ON DELETE RESTRICT"
+        timestamptz created_at "NOT NULL"
     }

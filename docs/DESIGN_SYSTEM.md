@@ -2,6 +2,10 @@
 
 Version 2.0. This document defines the visual interface and interaction standards for all RHS screens.
 
+
+> [!note] Design brief, not verification evidence
+> These are design targets. Browser checks and the present visual assessment are recorded in [[STATUS_PROYEK_2026-12-07]] and [[IMPLEMENTATION_REPORT_2026-11-22]]. A passing accessibility snapshot does not prove that the interface looks polished or that every device has been checked.
+
 **Scope.** This document specifies interface layout, typography, palette tokens, and interaction kinetics. APIs, database schemas, business invariants (FEFO, SIPA, Pareto, ROP), and keyboard shortcuts (`F1`, `F2`, `F4`, `F8`, `Escape`) remain unchanged.
 
 ---
@@ -153,4 +157,4 @@ Receipts format to an 80mm ESC/POS layout (76mm printable width) with complete p
 - [ ] Full checkout workflow can be executed entirely via keyboard.
 - [ ] Interface verified across desktop, tablet, and mobile viewports (1440px, 1024px, 768px, 390px).
 - [ ] Design rules verified with zero lint violations.
-- [ ] Backend integration suite passes all 40/40 E2E scenarios.
+- [ ] Backend integration suite has 64 recorded passing E2E cases. Latest run: 2026-11-22; see [[IMPLEMENTATION_REPORT_2026-11-22]].
