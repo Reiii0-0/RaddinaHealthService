@@ -6,19 +6,22 @@ import {
   FileSpreadsheet,
   LoaderCircle,
   RefreshCw,
+  Search,
   Upload,
 } from 'lucide-react';
 import {
   MARKETPLACE_CSV_HEADERS,
   type MarketplaceCsvHeader,
+  type MedicineSummaryDto,
   type MarketplaceOfferImportDto,
   type MarketplaceOfferImportPreviewDto,
   type MarketplaceOfferImportRowDto,
   type MarketplaceOfferImportRowStatus,
   type SupplierDto,
 } from '@shared/api-contracts';
-import { ApiError, marketplaceApi, suppliersApi } from '@/lib/api-client';
-import { formatDateId, formatNumberId, formatRupiah } from '@/lib/formatters';
+import { ApiError, marketplaceApi, medicinesApi, suppliersApi } from '@/lib/api-client';
+import { formatDateId, formatNumberId, formatRupiah, formatRupiahCost } from '@/lib/formatters';
+import { navigateTo } from '@/components/layout/AppShell';
 
 const MAX_CSV_BYTES = 1_048_576;
 const RECENT_IMPORTS_KEY = 'rhs.marketplace.offer-imports.v1';
@@ -30,6 +33,15 @@ interface FileLevelIssue {
   code: string;
   sourceLine: number | null;
   column: string | null;
+  message: string;
+}
+
+interface MappingNotice {
+  kind: 'success' | 'error';
+  importId: string;
+  fileName: string;
+  sourceLine: number;
+  supplierSku: string;
   message: string;
 }
 
@@ -116,7 +128,94 @@ function cellText(value: string | null | undefined): string {
 }
 
 function statusText(status: MarketplaceOfferImportRowStatus): string {
-  return status === 'VALID_UNMAPPED' ? 'Menunggu pemetaan' : 'Perlu diperbaiki';
+  switch (status) {
+    case 'INVALID':
+      return 'Perlu diperbaiki';
+    case 'VALID_UNMAPPED':
+      return 'Menunggu pemetaan';
+    case 'MAPPING_REVIEW_REQUIRED':
+      return 'Periksa ulang padanan';
+    case 'READY_TO_PUBLISH':
+      return 'Siap terbit';
+  }
+}
+
+function statusClass(status: MarketplaceOfferImportRowStatus): string {
+  switch (status) {
+    case 'INVALID':
+      return 'border-danger bg-danger-soft text-danger-ink';
+    case 'VALID_UNMAPPED':
+      return 'border-line-input bg-selected text-ink';
+    case 'MAPPING_REVIEW_REQUIRED':
+      return 'border-warn-line bg-cream text-warn-ink';
+    case 'READY_TO_PUBLISH':
+      return 'border-line-input bg-selected text-ink';
+  }
+}
+
+function mappingReviewText(row: MarketplaceOfferImportRowDto): string {
+  switch (row.mappingReviewReason) {
+    case 'PACKAGE_CHANGED':
+      return 'Isi atau label kemasan pada file berbeda dari padanan aktif. Periksa perubahan sebelum mengonfirmasi.';
+    case 'MAPPING_CHANGED':
+      return 'Revisi padanan aktif berubah setelah baris ini diimpor. Tinjau obat dan konversi terbaru.';
+    case 'CATALOG_CHANGED':
+      return 'Obat atau konversi katalog sudah berubah. Pilih obat aktif dan konversi yang masih tersedia.';
+    default:
+      return '';
+  }
+}
+
+function rowNeedsMapping(row: MarketplaceOfferImportRowDto): boolean {
+  return row.values !== null &&
+    (row.status === 'VALID_UNMAPPED' || row.status === 'MAPPING_REVIEW_REQUIRED');
+}
+
+function normalizeUnitName(unitName: string): string {
+  return unitName.trim().toLocaleLowerCase('id-ID');
+}
+
+function mappingErrorText(
+  error: unknown,
+  row: MarketplaceOfferImportRowDto,
+  fileName: string,
+  catalogUnitName: string,
+): string {
+  const sourceLine = formatNumberId(row.sourceLine);
+  const supplierSku = row.values?.supplierSku ?? cellText(row.rawCells.supplier_sku);
+  const context = `Baris ${sourceLine} dengan SKU PBF ${supplierSku} pada impor ${fileName}`;
+
+  if (!(error instanceof ApiError)) {
+    return `Konfirmasi padanan gagal untuk ${context} karena server tidak merespons. Pilih kembali obat dan konversinya, lalu coba konfirmasi lagi.`;
+  }
+
+  switch (error.errorCode) {
+    case 'MAPPING_REVISION_CONFLICT':
+      return `Padanan untuk ${context} berubah setelah pratinjau dibuka. Pratinjau sedang dimuat ulang; tinjau status terbaru dan pilih ulang obat serta konversi sebelum mengonfirmasi.`;
+    case 'CATALOG_CONVERSION_CHANGED':
+      return `Konversi ${catalogUnitName || 'yang dipilih'} pada ${context} berubah sejak katalog dimuat. Pratinjau sedang dimuat ulang; buka kembali baris dan pilih konversi katalog terbaru.`;
+    case 'STALE_PACKAGE_OBSERVATION':
+      return `Padanan untuk ${context} tidak dapat diperbarui karena waktu pengamatan ${row.values?.observedAt ?? 'pada file'} lebih lama dari data aktif. Unggah file PBF dengan waktu pengamatan yang lebih baru sebelum mengonfirmasi.`;
+    case 'PACK_SIZE_MISMATCH':
+      return `Isi kemasan pada ${context} tidak cocok dengan konversi ${catalogUnitName || 'yang dipilih'}. ${error.message} Pilih konversi ${formatNumberId(row.values?.unitsPerPack ?? 0)} unit di Katalog Obat lalu coba lagi.`;
+    case 'MEDICINE_NOT_ACTIVE':
+      return `Obat yang dipilih untuk ${context} sudah tidak aktif. Cari obat RHS yang aktif, pilih konversi yang sesuai, lalu konfirmasi kembali.`;
+    case 'SUPPLIER_INACTIVE':
+      return `PBF pada ${context} sudah tidak aktif sehingga padanan baru ditolak. Minta Pemilik atau Apoteker mengaktifkan PBF, lalu buka ulang impor ini.`;
+    case 'IMPORT_ROW_INVALID':
+      return `Baris ${sourceLine} pada impor ${fileName} tidak lagi lolos validasi. Perbaiki nilai CSV yang ditampilkan pada pratinjau, lalu unggah file yang sudah diperbaiki.`;
+    default:
+      if (error.statusCode === 401) {
+        return `Konfirmasi padanan untuk ${context} gagal karena sesi akun sudah berakhir. Masuk kembali dengan akun yang berhak, lalu buka impor ini dan ulangi konfirmasi.`;
+      }
+      if (error.statusCode === 403) {
+        return `Konfirmasi padanan untuk ${context} ditolak karena akun tidak memiliki izin mapping. Minta Pemilik atau Apoteker yang berwenang untuk mengonfirmasi padanan.`;
+      }
+      if (error.statusCode === 404) {
+        return `${context} tidak ditemukan di server. Pilih impor yang benar dari daftar tersimpan, lalu muat ulang pratinjau sebelum memilih baris.`;
+      }
+      return `Konfirmasi padanan gagal untuk ${context}: ${error.message} Periksa obat dan faktor konversi ${row.values?.unitsPerPack ?? ''}, lalu coba lagi.`;
+  }
 }
 
 function fieldLabel(header: MarketplaceCsvHeader): string {
@@ -146,6 +245,8 @@ function rowCellText(row: MarketplaceOfferImportRowDto, header: MarketplaceCsvHe
 export const MarketplaceImportPage: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewRequestId = useRef(0);
+  const medicineSearchRequestId = useRef(0);
+  const medicineDetailRequestId = useRef(0);
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
   const [supplierId, setSupplierId] = useState('');
   const [isLoadingSuppliers, setIsLoadingSuppliers] = useState(true);
@@ -157,12 +258,41 @@ export const MarketplaceImportPage: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [recentImports, setRecentImports] = useState<MarketplaceOfferImportDto[]>(readRecentImports);
   const [selectedImportId, setSelectedImportId] = useState(initialImportId);
+  const activeImportIdRef = useRef(selectedImportId);
+  const importViewGenerationRef = useRef(0);
   const [preview, setPreview] = useState<MarketplaceOfferImportPreviewDto | null>(null);
   const [statusFilter, setStatusFilter] = useState<MarketplaceOfferImportRowStatus | ''>('');
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(50);
+  const previewQueryRef = useRef({ page: 1, limit: 50, statusFilter: '' as MarketplaceOfferImportRowStatus | '' });
   const [previewError, setPreviewError] = useState('');
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [mappingRowId, setMappingRowId] = useState('');
+  const mappingEditorGenerationRef = useRef(0);
+  const [medicineQuery, setMedicineQuery] = useState('');
+  const [medicineResults, setMedicineResults] = useState<MedicineSummaryDto[]>([]);
+  const [hasSearchedMedicines, setHasSearchedMedicines] = useState(false);
+  const [isSearchingMedicines, setIsSearchingMedicines] = useState(false);
+  const [medicineSearchError, setMedicineSearchError] = useState('');
+  const [selectedMedicineId, setSelectedMedicineId] = useState('');
+  const [selectedMedicine, setSelectedMedicine] = useState<MedicineSummaryDto | null>(null);
+  const [isLoadingMedicine, setIsLoadingMedicine] = useState(false);
+  const [medicineDetailError, setMedicineDetailError] = useState('');
+  const [selectedCatalogUnitName, setSelectedCatalogUnitName] = useState('');
+  const [isConfirmingMapping, setIsConfirmingMapping] = useState(false);
+  const [mappingConfirmError, setMappingConfirmError] = useState('');
+  const [mappingNotice, setMappingNotice] = useState<MappingNotice | null>(null);
+
+  const selectImportView = (id: string) => {
+    activeImportIdRef.current = id;
+    importViewGenerationRef.current++;
+    setSelectedImportId(id);
+  };
+
+  useEffect(() => {
+    activeImportIdRef.current = selectedImportId;
+    previewQueryRef.current = { page, limit, statusFilter };
+  }, [selectedImportId, page, limit, statusFilter]);
 
   const activeSuppliers = suppliers.filter((supplier) => supplier.isActive);
 
@@ -242,6 +372,175 @@ export const MarketplaceImportPage: React.FC = () => {
     void loadPreview(selectedImportId, page, limit, statusFilter);
   }, [selectedImportId, page, limit, statusFilter, loadPreview]);
 
+  const activeMappingRow = preview?.rows.find((row) => row.id === mappingRowId) ?? null;
+
+  const searchActiveMedicines = async (query: string, row: MarketplaceOfferImportRowDto) => {
+    const request = ++medicineSearchRequestId.current;
+    setMedicineQuery(query);
+    setHasSearchedMedicines(true);
+    setMedicineResults([]);
+    setMedicineSearchError('');
+    setIsSearchingMedicines(true);
+    try {
+      const result = await medicinesApi.list({
+        search: query.trim() || undefined,
+        isActive: 'true',
+        page: 1,
+        limit: 25,
+      });
+      if (request !== medicineSearchRequestId.current) return;
+      setMedicineResults(result.items.filter((medicine) => medicine.isActive));
+    } catch (error) {
+      if (request !== medicineSearchRequestId.current) return;
+      const context = `baris ${formatNumberId(row.sourceLine)} pada impor ${preview?.fileName ?? 'yang dipilih'}`;
+      setMedicineSearchError(
+        `Pencarian obat aktif untuk ${context} gagal${error instanceof Error ? `: ${error.message}` : ' karena server tidak merespons'}. Ubah kata pencarian atau periksa koneksi, lalu tekan Cari obat aktif lagi.`,
+      );
+    } finally {
+      if (request === medicineSearchRequestId.current) setIsSearchingMedicines(false);
+    }
+  };
+
+  const openMappingEditor = (row: MarketplaceOfferImportRowDto) => {
+    if (!rowNeedsMapping(row)) return;
+    mappingEditorGenerationRef.current++;
+    medicineSearchRequestId.current++;
+    medicineDetailRequestId.current++;
+    setMappingRowId(row.id);
+    setSelectedMedicineId('');
+    setSelectedMedicine(null);
+    setSelectedCatalogUnitName('');
+    setMedicineDetailError('');
+    setMappingConfirmError('');
+    setMappingNotice(null);
+    setHasSearchedMedicines(false);
+    const initialQuery = row.values?.productName ?? '';
+    void searchActiveMedicines(initialQuery, row);
+  };
+
+  const changeMedicineQuery = (query: string) => {
+    medicineSearchRequestId.current++;
+    medicineDetailRequestId.current++;
+    setMedicineQuery(query);
+    setMedicineResults([]);
+    setHasSearchedMedicines(false);
+    setMedicineSearchError('');
+    setSelectedMedicineId('');
+    setSelectedMedicine(null);
+    setSelectedCatalogUnitName('');
+    setMedicineDetailError('');
+    setIsSearchingMedicines(false);
+    setIsLoadingMedicine(false);
+  };
+
+  const closeMappingEditor = () => {
+    mappingEditorGenerationRef.current++;
+    medicineSearchRequestId.current++;
+    medicineDetailRequestId.current++;
+    setMappingRowId('');
+    setIsSearchingMedicines(false);
+    setIsLoadingMedicine(false);
+    setIsConfirmingMapping(false);
+  };
+
+  const chooseMedicine = async (medicineId: string, row: MarketplaceOfferImportRowDto) => {
+    const request = ++medicineDetailRequestId.current;
+    setSelectedMedicineId(medicineId);
+    setSelectedMedicine(null);
+    setSelectedCatalogUnitName('');
+    setMedicineDetailError('');
+    if (!medicineId) {
+      setIsLoadingMedicine(false);
+      return;
+    }
+
+    setIsLoadingMedicine(true);
+    try {
+      const detail = await medicinesApi.detail(medicineId);
+      if (request !== medicineDetailRequestId.current) return;
+      if (!detail.isActive) {
+        setMedicineDetailError(`Obat ${detail.name} sudah tidak aktif untuk baris ${formatNumberId(row.sourceLine)}. Cari obat RHS yang aktif, lalu pilih kembali.`);
+        return;
+      }
+      setSelectedMedicine(detail);
+    } catch (error) {
+      if (request !== medicineDetailRequestId.current) return;
+      const context = `obat untuk baris ${formatNumberId(row.sourceLine)} pada impor ${preview?.fileName ?? 'yang dipilih'}`;
+      setMedicineDetailError(
+        `Detail ${context} gagal dimuat${error instanceof Error ? `: ${error.message}` : ' karena server tidak merespons'}. Pilih obat lagi atau cari obat aktif lain.`,
+      );
+    } finally {
+      if (request === medicineDetailRequestId.current) setIsLoadingMedicine(false);
+    }
+  };
+
+  const confirmRowMapping = async () => {
+    const row = activeMappingRow;
+    const medicine = selectedMedicine;
+    const importId = selectedImportId;
+    const conversion = medicine?.uomConversions.find(
+      (unit) => normalizeUnitName(unit.unitName) === normalizeUnitName(selectedCatalogUnitName),
+    );
+    if (!row?.values || !medicine || !conversion || !importId) return;
+
+    const importGeneration = importViewGenerationRef.current;
+    const editorGeneration = mappingEditorGenerationRef.current;
+    const isCurrentAttempt = () =>
+      activeImportIdRef.current === importId &&
+      importViewGenerationRef.current === importGeneration &&
+      mappingEditorGenerationRef.current === editorGeneration;
+
+    setIsConfirmingMapping(true);
+    setMappingConfirmError('');
+    try {
+      await marketplaceApi.confirmOfferImportRowMapping(importId, row.id, {
+        medicineId: medicine.id,
+        catalogUnitName: conversion.unitName,
+        expectedBaseUnit: medicine.baseUnit,
+        expectedMultiplierToBase: conversion.multiplierToBase,
+        expectedMappingRevision: row.mappingRevision,
+      });
+      if (!isCurrentAttempt()) return;
+      const fileName = preview?.fileName ?? 'impor yang dipilih';
+      const supplierSku = row.values.supplierSku;
+      setMappingNotice({
+        kind: 'success',
+        importId,
+        fileName,
+        sourceLine: row.sourceLine,
+        supplierSku,
+        message: `Padanan baris ${formatNumberId(row.sourceLine)} (${supplierSku}) pada impor ${fileName} tersimpan. Pratinjau sedang diperbarui dari server.`,
+      });
+      closeMappingEditor();
+      const query = previewQueryRef.current;
+      await loadPreview(importId, query.page, query.limit, query.statusFilter);
+    } catch (error) {
+      if (!isCurrentAttempt()) return;
+      const fileName = preview?.fileName ?? 'impor yang dipilih';
+      const message = mappingErrorText(error, row, fileName, selectedCatalogUnitName);
+      setMappingConfirmError(message);
+      setMappingNotice({
+        kind: 'error',
+        importId,
+        fileName,
+        sourceLine: row.sourceLine,
+        supplierSku: row.values.supplierSku,
+        message,
+      });
+      if (
+        error instanceof ApiError &&
+        error.statusCode === 409 &&
+        ['MAPPING_REVISION_CONFLICT', 'CATALOG_CONVERSION_CHANGED', 'STALE_PACKAGE_OBSERVATION'].includes(error.errorCode)
+      ) {
+        closeMappingEditor();
+        const query = previewQueryRef.current;
+        await loadPreview(importId, query.page, query.limit, query.statusFilter);
+      }
+    } finally {
+      if (isCurrentAttempt()) setIsConfirmingMapping(false);
+    }
+  };
+
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0] ?? null;
     setSelectedFile(file);
@@ -265,7 +564,8 @@ export const MarketplaceImportPage: React.FC = () => {
     try {
       const result = await marketplaceApi.uploadOfferImport(supplierId, selectedFile);
       rememberImport(result);
-      setSelectedImportId(result.id);
+      closeMappingEditor();
+      selectImportView(result.id);
       setPage(1);
       setStatusFilter('');
       setPreviewError('');
@@ -284,13 +584,39 @@ export const MarketplaceImportPage: React.FC = () => {
   };
 
   const openImport = (item: MarketplaceOfferImportDto) => {
-    setSelectedImportId(item.id);
+    closeMappingEditor();
+    setMappingNotice(null);
+    selectImportView(item.id);
     setPage(1);
     setStatusFilter('');
   };
 
   const totalPages = preview ? Math.max(1, Math.ceil(preview.matchedRows / preview.limit)) : 1;
   const canUpload = Boolean(supplierId && selectedFile && !fileError && !isUploading && !isLoadingSuppliers);
+  const showMappingNotice = mappingNotice?.importId === selectedImportId &&
+    (mappingNotice.kind === 'success' || activeMappingRow?.sourceLine !== mappingNotice.sourceLine);
+  const editorPropsForRow = (row: MarketplaceOfferImportRowDto): MappingEditorProps => ({
+    row,
+    search: medicineQuery,
+    searchResults: medicineResults,
+    hasSearched: hasSearchedMedicines,
+    isSearching: isSearchingMedicines,
+    searchError: medicineSearchError,
+    selectedMedicineId,
+    selectedMedicine,
+    isLoadingMedicine,
+    medicineDetailError,
+    selectedCatalogUnitName,
+    isConfirming: isConfirmingMapping,
+    confirmError: mappingConfirmError,
+    onSearch: (query) => void searchActiveMedicines(query, row),
+    onSearchQueryChange: changeMedicineQuery,
+    onSelectMedicine: (medicineId) => void chooseMedicine(medicineId, row),
+    onSelectCatalogUnit: setSelectedCatalogUnitName,
+    onConfirm: () => void confirmRowMapping(),
+    onClose: closeMappingEditor,
+    onOpenCatalogue: () => navigateTo('/medicines'),
+  });
 
   return (
     <div className="mx-auto w-full max-w-[1440px] space-y-7 pb-8">
@@ -458,6 +784,24 @@ export const MarketplaceImportPage: React.FC = () => {
             </div>
           )}
 
+          {showMappingNotice && mappingNotice && (
+            <div
+              role={mappingNotice.kind === 'error' ? 'alert' : 'status'}
+              className={`rounded-control border px-4 py-3 text-sm ${mappingNotice.kind === 'error' ? 'border-danger bg-danger-soft text-danger-ink' : 'border-line-input bg-selected text-ink'}`}
+            >
+              <p className="font-semibold">{mappingNotice.message}</p>
+              {mappingNotice.kind === 'error' && statusFilter && (
+                <button
+                  type="button"
+                  onClick={() => { setStatusFilter(''); setPage(1); }}
+                  className="mt-2 min-h-9 rounded-control border border-danger px-3 font-semibold hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action"
+                >
+                  Tampilkan semua status
+                </button>
+              )}
+            </div>
+          )}
+
           {!selectedImportId && !isLoadingPreview && (
             <div className="flex min-h-48 flex-col items-center justify-center border-y border-line py-10 text-center">
               <FileSpreadsheet aria-hidden="true" className="h-8 w-8 text-ink-muted" />
@@ -493,13 +837,15 @@ export const MarketplaceImportPage: React.FC = () => {
                     className="h-10 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
                   >
                     <option value="">Semua status</option>
+                    <option value="READY_TO_PUBLISH">Siap terbit</option>
+                    <option value="MAPPING_REVIEW_REQUIRED">Periksa ulang padanan</option>
                     <option value="VALID_UNMAPPED">Menunggu pemetaan</option>
                     <option value="INVALID">Perlu diperbaiki</option>
                   </select>
                 </label>
               </div>
 
-              <dl className="grid gap-4 border-b border-line pb-4 sm:grid-cols-3">
+              <dl className="grid gap-4 border-b border-line pb-4 sm:grid-cols-2 lg:grid-cols-5">
                 <div>
                   <dt className="text-xs font-medium text-ink-muted">Jumlah baris</dt>
                   <dd className="mt-1 text-lg font-semibold tabular-nums text-ink">{formatNumberId(preview.summary.totalRows)}</dd>
@@ -507,6 +853,14 @@ export const MarketplaceImportPage: React.FC = () => {
                 <div>
                   <dt className="text-xs font-medium text-ink-muted">Menunggu pemetaan</dt>
                   <dd className="mt-1 text-lg font-semibold tabular-nums text-ink">{formatNumberId(preview.summary.validUnmappedRows)}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium text-ink-muted">Perlu tinjau padanan</dt>
+                  <dd className="mt-1 text-lg font-semibold tabular-nums text-ink">{formatNumberId(preview.summary.mappingReviewRequiredRows)}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium text-ink-muted">Siap terbit</dt>
+                  <dd className="mt-1 text-lg font-semibold tabular-nums text-ink">{formatNumberId(preview.summary.readyToPublishRows)}</dd>
                 </div>
                 <div>
                   <dt className="text-xs font-medium text-ink-muted">Perlu diperbaiki</dt>
@@ -519,7 +873,15 @@ export const MarketplaceImportPage: React.FC = () => {
               ) : (
                 <>
                   <div className="divide-y divide-line rounded-panel border border-line bg-surface lg:hidden">
-                    {preview.rows.map((row) => <CompactPreviewRow key={row.id} row={row} />)}
+                    {preview.rows.map((row) => (
+                      <CompactPreviewRow
+                        key={row.id}
+                        row={row}
+                        isMappingOpen={mappingRowId === row.id}
+                        onOpenMapping={() => mappingRowId === row.id ? closeMappingEditor() : openMappingEditor(row)}
+                        mappingEditor={mappingRowId === row.id ? <MappingEditor {...editorPropsForRow(row)} /> : null}
+                      />
+                    ))}
                   </div>
                   <div className="hidden overflow-x-auto rounded-panel border border-line bg-surface lg:block">
                     <p id="preview-table-hint" className="mb-2 text-xs text-ink-muted">Geser tabel ke samping untuk melihat seluruh data penawaran.</p>
@@ -539,10 +901,19 @@ export const MarketplaceImportPage: React.FC = () => {
                           <th scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">Harga diamati</th>
                           <th scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">Berlaku sampai</th>
                           <th scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">Estimasi kirim</th>
+                          <th scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">Padanan obat</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-line text-ink">
-                        {preview.rows.map((row) => <PreviewRow key={row.id} row={row} />)}
+                        {preview.rows.map((row) => (
+                          <PreviewRow
+                            key={row.id}
+                            row={row}
+                            isMappingOpen={mappingRowId === row.id}
+                            onOpenMapping={() => mappingRowId === row.id ? closeMappingEditor() : openMappingEditor(row)}
+                            mappingEditor={mappingRowId === row.id ? <MappingEditor {...editorPropsForRow(row)} /> : null}
+                          />
+                        ))}
                       </tbody>
                     </table>
                   </div>
@@ -584,54 +955,351 @@ export const MarketplaceImportPage: React.FC = () => {
   );
 };
 
-function PreviewRow({ row }: { row: MarketplaceOfferImportRowDto }) {
-  return (
-    <tr className="align-top">
-      <td className="whitespace-nowrap px-3 py-3">
-        <span className={`inline-flex rounded-full border border-line-input px-2.5 py-1 text-xs font-semibold ${row.status === 'VALID_UNMAPPED' ? 'bg-selected text-ink' : 'bg-danger-soft text-danger-ink'}`}>
-          {statusText(row.status)}
-        </span>
-      </td>
-      <td className="min-w-64 max-w-[340px] break-words px-3 py-3">
-        {row.issues.length === 0 ? (
-          <span className="text-sm text-ink-soft">Semua nilai lolos pemeriksaan.</span>
-        ) : (
-          <ul className="list-disc space-y-1 pl-4 text-xs text-danger-ink">
-            {row.issues.map((issue, index) => (
-              <li key={`${issue.code}-${issue.column ?? 'row'}-${index}`}>
-                <span className="font-semibold">{issue.column ? fieldLabel(issue.column) : 'Jumlah kolom'}:</span> {issue.message}
-              </li>
-            ))}
-          </ul>
+interface MappingEditorProps {
+  row: MarketplaceOfferImportRowDto;
+  search: string;
+  searchResults: MedicineSummaryDto[];
+  hasSearched: boolean;
+  isSearching: boolean;
+  searchError: string;
+  selectedMedicineId: string;
+  selectedMedicine: MedicineSummaryDto | null;
+  isLoadingMedicine: boolean;
+  medicineDetailError: string;
+  selectedCatalogUnitName: string;
+  isConfirming: boolean;
+  confirmError: string;
+  onSearch: (query: string) => void;
+  onSearchQueryChange: (query: string) => void;
+  onSelectMedicine: (medicineId: string) => void;
+  onSelectCatalogUnit: (unitName: string) => void;
+  onConfirm: () => void;
+  onClose: () => void;
+  onOpenCatalogue: () => void;
+}
+
+function RowStatusSummary({ row }: { row: MarketplaceOfferImportRowDto }) {
+  if (row.status === 'MAPPING_REVIEW_REQUIRED') {
+    return (
+      <div className="mt-2 max-w-[32rem] space-y-1 whitespace-normal text-xs leading-relaxed text-warn-ink">
+        <p>{mappingReviewText(row)}</p>
+        {row.mappingReviewReason === 'PACKAGE_CHANGED' && row.previousPackage && row.values && (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 pt-1 tabular-nums">
+            <div>
+              <dt className="font-semibold">Isi pada file</dt>
+              <dd>{row.values.packageLabel} · {formatNumberId(row.values.unitsPerPack)} {row.previousPackage.baseUnit}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">Padanan terakhir</dt>
+              <dd>{row.previousPackage.packageLabel} · {formatNumberId(row.previousPackage.unitsPerPack)} {row.previousPackage.baseUnit}</dd>
+            </div>
+          </dl>
         )}
-      </td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums text-ink-soft">{formatNumberId(row.sourceLine)}</td>
-      <td className="max-w-32 break-all px-3 py-3 font-mono text-xs">{cellText(row.rawCells.supplier_sku)}</td>
-      <td className="px-3 py-3">
-        <p className="break-words font-medium">{rowCellText(row, 'product_name')}</p>
-      </td>
-      <td className="whitespace-nowrap px-3 py-3 text-ink-soft">{rowCellText(row, 'package_label')}</td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'units_per_pack')}</td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'price_per_pack')}</td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'min_order_packs')}</td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'available_packs')}</td>
-      <td className="break-all px-3 py-3 tabular-nums text-ink-soft">{rowCellText(row, 'observed_at')}</td>
-      <td className="break-all px-3 py-3 tabular-nums text-ink-soft">{rowCellText(row, 'valid_until')}</td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'estimated_delivery_days')}</td>
-    </tr>
+      </div>
+    );
+  }
+
+  if (row.status === 'READY_TO_PUBLISH' && row.mapping) {
+    return (
+      <p className="mt-2 max-w-[32rem] whitespace-normal text-xs leading-relaxed text-ink-soft">
+        {row.mapping.medicineName} ({row.mapping.medicineSku}) · {row.mapping.catalogUnitName} berisi {formatNumberId(row.mapping.multiplierToBase)} {row.mapping.baseUnit} · revisi {formatNumberId(row.mapping.confirmedMappingRevision)}
+      </p>
+    );
+  }
+
+  return null;
+}
+
+function MappingEditor({
+  row,
+  search,
+  searchResults,
+  hasSearched,
+  isSearching,
+  searchError,
+  selectedMedicineId,
+  selectedMedicine,
+  isLoadingMedicine,
+  medicineDetailError,
+  selectedCatalogUnitName,
+  isConfirming,
+  confirmError,
+  onSearch,
+  onSearchQueryChange,
+  onSelectMedicine,
+  onSelectCatalogUnit,
+  onConfirm,
+  onClose,
+  onOpenCatalogue,
+}: MappingEditorProps) {
+  if (!row.values) return null;
+
+  const requiredPackSize = row.values.unitsPerPack;
+  const matchingConversions = selectedMedicine?.uomConversions.filter(
+    (unit) => unit.multiplierToBase === requiredPackSize,
+  ) ?? [];
+  const selectedConversion = selectedMedicine?.uomConversions.find(
+    (unit) => normalizeUnitName(unit.unitName) === normalizeUnitName(selectedCatalogUnitName) && unit.multiplierToBase === requiredPackSize,
+  );
+  const baseUnitPrice = selectedMedicine?.uomConversions.find(
+    (unit) => unit.multiplierToBase === 1,
+  )?.sellingPriceRegular;
+  const supplierPricePerBaseUnit = row.values.pricePerPack / requiredPackSize;
+  const priceDifference = baseUnitPrice === undefined ? null : baseUnitPrice - supplierPricePerBaseUnit;
+  const medicineLabel = `obat aktif untuk baris ${formatNumberId(row.sourceLine)} SKU ${row.values.supplierSku}`;
+
+  return (
+    <section aria-label={`Pemetaan baris ${formatNumberId(row.sourceLine)}`} className="space-y-4 border-t border-line bg-sunken/40 px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-ink">Pemetaan baris {formatNumberId(row.sourceLine)}</h3>
+          <p className="mt-1 max-w-[72ch] break-words text-sm text-ink-soft">
+            {row.values.productName} · SKU PBF {row.values.supplierSku} · {row.values.packageLabel} berisi {formatNumberId(requiredPackSize)} unit
+          </p>
+        </div>
+        <button type="button" onClick={onClose} className="min-h-9 rounded-control border border-line-input bg-surface px-3 text-sm font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">
+          Tutup pemetaan
+        </button>
+      </div>
+
+      <form onSubmit={(event) => { event.preventDefault(); onSearch(search); }} className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+        <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium text-ink">
+          Cari obat aktif
+          <input
+            aria-label={`Cari ${medicineLabel}`}
+            value={search}
+            onChange={(event) => onSearchQueryChange(event.target.value)}
+            placeholder="Nama obat atau SKU RHS"
+            className="min-h-11 w-full rounded-control border border-line-input bg-surface px-3 text-sm text-ink placeholder:text-ink-muted focus:border-action focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+          />
+        </label>
+        <button type="submit" disabled={isSearching} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-line-input bg-surface px-4 text-sm font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action disabled:cursor-wait disabled:text-ink-muted">
+          {isSearching ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Search aria-hidden="true" className="h-4 w-4" />}
+          {isSearching ? 'Mencari obat...' : 'Cari obat aktif'}
+        </button>
+      </form>
+
+      {searchError && <p role="alert" className="text-sm text-danger-ink">{searchError}</p>}
+      {hasSearched && !searchError && !isSearching && searchResults.length === 0 && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <p role="status" className="text-ink-soft">
+            Obat aktif tidak ditemukan untuk pencarian ini. Ubah nama atau SKU, lalu cari kembali.
+          </p>
+          <button type="button" onClick={onOpenCatalogue} className="min-h-9 rounded-control border border-line-input bg-surface px-3 font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">
+            Buka Katalog Obat
+          </button>
+        </div>
+      )}
+      {searchResults.length > 0 && (
+        <label className="flex max-w-3xl flex-col gap-1.5 text-sm font-medium text-ink">
+          Pilih obat RHS
+          <select
+            value={selectedMedicineId}
+            onChange={(event) => onSelectMedicine(event.target.value)}
+            className="min-h-11 w-full rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+          >
+            <option value="">Pilih obat aktif</option>
+            {searchResults.map((medicine) => (
+              <option key={medicine.id} value={medicine.id}>
+                {medicine.name} · {medicine.sku} · {medicine.baseUnit}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {isLoadingMedicine && (
+        <p role="status" className="flex items-center gap-2 text-sm text-ink-soft">
+          <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> Memuat konversi katalog...
+        </p>
+      )}
+      {medicineDetailError && (
+        <div role="alert" className="space-y-2 text-sm text-danger-ink">
+          <p>{medicineDetailError}</p>
+          {selectedMedicineId && (
+            <button type="button" onClick={() => onSelectMedicine(selectedMedicineId)} className="min-h-9 rounded-control border border-danger px-3 font-semibold hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">
+              Muat ulang detail obat
+            </button>
+          )}
+        </div>
+      )}
+
+      {selectedMedicine && !isLoadingMedicine && (
+        <div className="space-y-4 border-t border-line pt-4">
+          <div>
+            <p className="font-semibold text-ink">{selectedMedicine.name} · {selectedMedicine.sku}</p>
+            <p className="mt-1 text-sm text-ink-soft">Isi pada file: {formatNumberId(requiredPackSize)} {selectedMedicine.baseUnit} per {row.values.packageLabel}.</p>
+          </div>
+
+          <label className="flex max-w-3xl flex-col gap-1.5 text-sm font-medium text-ink">
+            Konversi katalog
+            <select
+              value={selectedCatalogUnitName}
+              onChange={(event) => onSelectCatalogUnit(event.target.value)}
+              className="min-h-11 w-full rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+            >
+              <option value="">Pilih konversi {formatNumberId(requiredPackSize)} {selectedMedicine.baseUnit}</option>
+              {selectedMedicine.uomConversions.map((unit, index) => (
+                <option
+                  key={`${unit.unitName}-${index}`}
+                  value={unit.unitName}
+                  disabled={unit.multiplierToBase !== requiredPackSize}
+                >
+                  {unit.unitName} · {formatNumberId(unit.multiplierToBase)} {selectedMedicine.baseUnit}{unit.multiplierToBase === requiredPackSize ? '' : ' · isi berbeda'}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {matchingConversions.length === 0 ? (
+            <div className="space-y-3 text-sm text-warn-ink">
+              <p>
+                Katalog {selectedMedicine.name} belum memiliki konversi {formatNumberId(requiredPackSize)} {selectedMedicine.baseUnit}. Konversi yang berbeda tidak dapat dikonfirmasi untuk baris ini.
+              </p>
+              <p className="max-w-[72ch] text-ink-soft">
+                Tambahkan konversi yang sesuai di Katalog Obat. Setelah itu, gunakan tombol Kembali pada browser untuk membuka impor dan baris {formatNumberId(row.sourceLine)} ini lagi.
+              </p>
+              <button type="button" onClick={onOpenCatalogue} className="min-h-10 rounded-control border border-line-input bg-surface px-3.5 text-sm font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">
+                Buka Katalog Obat
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-ink-soft">
+              Konfirmasi hanya tersedia untuk faktor {formatNumberId(requiredPackSize)} {selectedMedicine.baseUnit}, sama dengan isi pada file PBF.
+            </p>
+          )}
+
+          <div className="max-w-3xl border-t border-line pt-4">
+            <h4 className="text-sm font-semibold text-ink">Perbandingan harga per satuan dasar</h4>
+            <dl className="mt-2 grid gap-3 sm:grid-cols-2">
+              <div>
+                <dt className="text-xs font-medium text-ink-muted">Harga PBF per {selectedMedicine.baseUnit}</dt>
+                <dd className="mt-1 font-semibold tabular-nums text-ink">{formatRupiahCost(supplierPricePerBaseUnit)}</dd>
+                <dd className="text-xs text-ink-soft">{formatRupiah(row.values.pricePerPack)} ÷ {formatNumberId(requiredPackSize)} unit per kemasan</dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-ink-muted">Harga jual reguler RHS per {selectedMedicine.baseUnit}</dt>
+                <dd className="mt-1 font-semibold tabular-nums text-ink">
+                  {baseUnitPrice === undefined ? 'Belum tersedia di katalog' : formatRupiah(baseUnitPrice)}
+                </dd>
+                {priceDifference !== null && (
+                  <dd className="text-xs text-ink-soft">
+                    {priceDifference === 0
+                      ? 'Sama dengan harga PBF per satuan dasar.'
+                      : `${formatRupiahCost(Math.abs(priceDifference))} ${priceDifference > 0 ? 'di atas' : 'di bawah'} harga PBF per satuan dasar.`}
+                  </dd>
+                )}
+              </div>
+            </dl>
+          </div>
+        </div>
+      )}
+
+      {confirmError && <p role="alert" className="text-sm text-danger-ink">{confirmError}</p>}
+      <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={!selectedConversion || isLoadingMedicine || isConfirming}
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-nav-ink hover:bg-action-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-sunken disabled:text-ink-muted"
+        >
+          {isConfirming && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
+          {isConfirming ? 'Menyimpan padanan...' : `Konfirmasi padanan baris ${formatNumberId(row.sourceLine)}`}
+        </button>
+        <p className="text-xs text-ink-soft">Pilihan obat dan konversi belum tersimpan sampai Anda mengonfirmasi.</p>
+      </div>
+    </section>
   );
 }
 
-function CompactPreviewRow({ row }: { row: MarketplaceOfferImportRowDto }) {
+interface PreviewRowProps {
+  row: MarketplaceOfferImportRowDto;
+  isMappingOpen: boolean;
+  onOpenMapping: () => void;
+  mappingEditor: React.ReactNode;
+}
+
+function PreviewRow({ row, isMappingOpen, onOpenMapping, mappingEditor }: PreviewRowProps) {
   return (
-    <article className="space-y-2 px-4 py-3">
+    <>
+      <tr className="align-top">
+        <td className="whitespace-nowrap px-3 py-3">
+          <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
+            {statusText(row.status)}
+          </span>
+          <RowStatusSummary row={row} />
+          {rowNeedsMapping(row) && (
+            <button
+              type="button"
+              aria-expanded={isMappingOpen}
+              onClick={onOpenMapping}
+              className="mt-3 min-h-9 rounded-control border border-line-input bg-surface px-3 text-left text-xs font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action"
+            >
+              {isMappingOpen ? 'Tutup pemetaan' : row.status === 'MAPPING_REVIEW_REQUIRED' ? 'Tinjau padanan' : 'Pilih padanan'}
+            </button>
+          )}
+        </td>
+        <td className="min-w-64 max-w-[340px] break-words px-3 py-3">
+          {row.issues.length === 0 ? (
+            <span className="text-sm text-ink-soft">Semua nilai lolos pemeriksaan.</span>
+          ) : (
+            <ul className="list-disc space-y-1 pl-4 text-xs text-danger-ink">
+              {row.issues.map((issue, index) => (
+                <li key={`${issue.code}-${issue.column ?? 'row'}-${index}`}>
+                  <span className="font-semibold">{issue.column ? fieldLabel(issue.column) : 'Jumlah kolom'}:</span> {issue.message}
+                </li>
+              ))}
+            </ul>
+          )}
+        </td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums text-ink-soft">{formatNumberId(row.sourceLine)}</td>
+        <td className="max-w-32 break-all px-3 py-3 font-mono text-xs">{cellText(row.rawCells.supplier_sku)}</td>
+        <td className="px-3 py-3">
+          <p className="break-words font-medium">{rowCellText(row, 'product_name')}</p>
+        </td>
+        <td className="whitespace-nowrap px-3 py-3 text-ink-soft">{rowCellText(row, 'package_label')}</td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'units_per_pack')}</td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'price_per_pack')}</td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'min_order_packs')}</td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'available_packs')}</td>
+        <td className="break-all px-3 py-3 tabular-nums text-ink-soft">{rowCellText(row, 'observed_at')}</td>
+        <td className="break-all px-3 py-3 tabular-nums text-ink-soft">{rowCellText(row, 'valid_until')}</td>
+        <td className="whitespace-nowrap px-3 py-3 tabular-nums">{rowCellText(row, 'estimated_delivery_days')}</td>
+        <td className="min-w-56 px-3 py-3">
+          {row.mapping ? (
+            <span className="text-xs text-ink-soft">{row.mapping.medicineName} · {row.mapping.catalogUnitName}</span>
+          ) : row.values ? (
+            <span className="text-xs text-ink-muted">Padanan belum dikonfirmasi</span>
+          ) : <span className="text-xs text-ink-muted">Tidak tersedia untuk baris invalid</span>}
+        </td>
+      </tr>
+      {isMappingOpen && (
+        <tr>
+          <td colSpan={14} className="p-0">{mappingEditor}</td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+interface CompactPreviewRowProps {
+  row: MarketplaceOfferImportRowDto;
+  isMappingOpen: boolean;
+  onOpenMapping: () => void;
+  mappingEditor: React.ReactNode;
+}
+
+function CompactPreviewRow({ row, isMappingOpen, onOpenMapping, mappingEditor }: CompactPreviewRowProps) {
+  return (
+    <article className="space-y-3 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className={`inline-flex rounded-full border border-line-input px-2.5 py-1 text-xs font-semibold ${row.status === 'VALID_UNMAPPED' ? 'bg-selected text-ink' : 'bg-danger-soft text-danger-ink'}`}>
+        <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
           {statusText(row.status)}
         </span>
         <span className="text-xs tabular-nums text-ink-muted">Baris {formatNumberId(row.sourceLine)}</span>
       </div>
       <p className="break-words text-sm font-semibold text-ink">{rowCellText(row, 'product_name')}</p>
+      <RowStatusSummary row={row} />
       <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-3 sm:grid-cols-3">
         {MARKETPLACE_CSV_HEADERS.map((header) => (
           <div key={header} className="min-w-0">
@@ -648,6 +1316,24 @@ function CompactPreviewRow({ row }: { row: MarketplaceOfferImportRowDto }) {
             </li>
           ))}
         </ul>
+      )}
+      {rowNeedsMapping(row) && !isMappingOpen && (
+        <div className="space-y-3 border-t border-line pt-3">
+          <button
+            type="button"
+            aria-expanded={isMappingOpen}
+            onClick={onOpenMapping}
+            className="min-h-10 w-full rounded-control border border-line-input bg-surface px-3 text-sm font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action"
+          >
+            {row.status === 'MAPPING_REVIEW_REQUIRED' ? 'Tinjau dan pilih padanan' : 'Pilih obat dan kemasan'}
+          </button>
+        </div>
+      )}
+      {isMappingOpen && mappingEditor}
+      {row.mapping && row.status === 'READY_TO_PUBLISH' && (
+        <p className="border-t border-line pt-3 text-sm text-ink-soft">
+          Padanan: {row.mapping.medicineName} ({row.mapping.medicineSku}) · {row.mapping.catalogUnitName} berisi {formatNumberId(row.mapping.multiplierToBase)} {row.mapping.baseUnit}.
+        </p>
       )}
     </article>
   );

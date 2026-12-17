@@ -17,6 +17,7 @@ import {
   salesTransactions,
   stockCards,
   suppliers,
+  supplierProducts,
   users,
 } from './schema';
 
@@ -48,6 +49,7 @@ export async function seedDatabase(): Promise<void> {
     await tx.delete(purchaseOrders);
     await tx.delete(marketplaceOfferImportRows);
     await tx.delete(marketplaceOfferImports);
+    await tx.delete(supplierProducts);
     await tx.delete(saleItemBatchAllocations);
     await tx.delete(saleItems);
     await tx.delete(salesTransactions);

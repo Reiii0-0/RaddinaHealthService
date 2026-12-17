@@ -2,6 +2,7 @@ import {
   MARKETPLACE_CSV_HEADERS,
   type MarketplaceCsvHeader,
   type MarketplaceOfferImportRowDto,
+  type MarketplaceOfferImportValidationStatus,
 } from '@shared/api-contracts';
 
 export const MAX_OFFER_CSV_BYTES = 1_048_576;
@@ -28,7 +29,7 @@ interface CsvRecord {
 
 interface ParsedOfferRow {
   sourceLine: number;
-  status: MarketplaceOfferImportRowDto['status'];
+  status: MarketplaceOfferImportValidationStatus;
   rawCells: Record<MarketplaceCsvHeader, string | null>;
   values: MarketplaceOfferImportRowDto['values'];
   issues: MarketplaceOfferImportRowDto['issues'];

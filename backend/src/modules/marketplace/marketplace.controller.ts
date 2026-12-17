@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
   Param,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -17,13 +19,17 @@ import { CurrentUser, JwtUserPayload } from '../../common/decorators/current-use
 import { Roles } from '../../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
-import type { MarketplaceOfferImportRowStatus } from '@shared/api-contracts';
+import {
+  API_ROUTES,
+  type ConfirmMarketplaceOfferImportMappingRequestDto,
+  type MarketplaceOfferImportRowStatus,
+} from '@shared/api-contracts';
 import { MarketplaceService } from './marketplace.service';
 import { OfferImportUploadInterceptor } from './offer-import-upload.interceptor';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-@Controller('api/v1/marketplace/offer-imports')
+@Controller(API_ROUTES.MARKETPLACE.OFFER_IMPORTS)
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('OWNER', 'PHARMACIST')
 export class MarketplaceController {
@@ -69,7 +75,7 @@ export class MarketplaceController {
       file,
     );
     response
-      .setHeader('Location', `/api/v1/marketplace/offer-imports/${result.import.id}`)
+      .setHeader('Location', API_ROUTES.MARKETPLACE.OFFER_IMPORT_PREVIEW(result.import.id))
       .status(result.reused ? 200 : 201)
       .json(result.import);
   }
@@ -96,16 +102,85 @@ export class MarketplaceController {
     );
     let status: MarketplaceOfferImportRowStatus | undefined;
     if (statusValue !== undefined) {
-      if (statusValue !== 'VALID_UNMAPPED' && statusValue !== 'INVALID') {
+      if (
+        statusValue !== 'VALID_UNMAPPED' &&
+        statusValue !== 'INVALID' &&
+        statusValue !== 'MAPPING_REVIEW_REQUIRED' &&
+        statusValue !== 'READY_TO_PUBLISH'
+      ) {
         throw new BadRequestException({
           errorCode: 'BAD_REQUEST',
-          message: `Filter status ${statusValue} tidak dikenal. Gunakan VALID_UNMAPPED atau INVALID lalu coba lagi.`,
+          message: `Filter status ${statusValue} tidak dikenal. Gunakan VALID_UNMAPPED, INVALID, MAPPING_REVIEW_REQUIRED, atau READY_TO_PUBLISH.`,
         });
       }
       status = statusValue;
     }
     return this.marketplaceService.getOfferImportPreview(importId, page, limit, status);
   }
+
+  @Put(':importId/rows/:rowId/mapping')
+  confirmMapping(
+    @Param('importId') importId: string,
+    @Param('rowId') rowId: string,
+    @CurrentUser() user: JwtUserPayload,
+    @Body() body: unknown,
+  ) {
+    if (!UUID_PATTERN.test(importId) || !UUID_PATTERN.test(rowId)) {
+      throw new BadRequestException({
+        errorCode: 'BAD_REQUEST',
+        message: 'ID impor atau baris tidak berbentuk UUID. Buka pratinjau impor dan pilih baris yang tersimpan.',
+      });
+    }
+    return this.marketplaceService.confirmOfferImportMapping(importId, rowId, user.id, parseMappingRequest(body));
+  }
+}
+
+function parseMappingRequest(body: unknown): ConfirmMarketplaceOfferImportMappingRequestDto {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 5) {
+    throw new BadRequestException({
+      errorCode: 'BAD_REQUEST',
+      message: 'Permintaan padanan harus memuat 5 field. Buka pratinjau, pilih obat dan konversi, lalu konfirmasi kembali.',
+    });
+  }
+  const { medicineId, catalogUnitName, expectedBaseUnit, expectedMultiplierToBase, expectedMappingRevision } =
+    body as Record<string, unknown>;
+  if (typeof medicineId !== 'string' || !UUID_PATTERN.test(medicineId)) {
+    throw new BadRequestException({
+      errorCode: 'BAD_REQUEST',
+      message: 'ID obat tidak berbentuk UUID. Pilih kembali obat dari Katalog Obat.',
+    });
+  }
+  if (!isCatalogUnitName(catalogUnitName) || !isCatalogUnitName(expectedBaseUnit)) {
+    throw new BadRequestException({
+      errorCode: 'BAD_REQUEST',
+      message: 'Nama konversi dan satuan dasar harus berisi 1 sampai 32 karakter. Pilih ulang konversi dari Katalog Obat.',
+    });
+  }
+  if (!isPositiveInteger(expectedMultiplierToBase) ||
+    (expectedMappingRevision !== null && !isPositiveInteger(expectedMappingRevision))
+  ) {
+    throw new BadRequestException({
+      errorCode: 'BAD_REQUEST',
+      message: 'Pengali dan revisi harus berupa angka bulat positif. Untuk SKU tanpa padanan, kirim revisi null. Muat ulang pratinjau dan pilih kembali konversi.',
+    });
+  }
+  return {
+    medicineId: medicineId.toLowerCase(),
+    catalogUnitName: catalogUnitName.trim(),
+    expectedBaseUnit: expectedBaseUnit.trim(),
+    expectedMultiplierToBase,
+    expectedMappingRevision,
+  };
+}
+
+function isCatalogUnitName(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && Array.from(trimmed).length <= 32;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
 }
 
 function parsePositiveInteger(
