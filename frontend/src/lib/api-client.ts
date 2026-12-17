@@ -25,6 +25,12 @@ import {
   type MarketplaceOfferImportPreviewDto,
   type MarketplaceOfferImportRowStatus,
   type MarketplaceOffersResponseDto,
+  type MarketplacePurchaseReviewRequestDto,
+  type MarketplacePurchaseReviewDto,
+  type MarketplacePurchaseRequestDto,
+  type IssueMarketplacePurchaseRequestRequestDto,
+  type IssueMarketplacePurchaseRequestResponseDto,
+  type MarketplacePurchaseOrderEmailDeliveryDto,
   type MarketplacePublicationReviewDto,
   type PaginatedResponse,
   type ParetoClass,
@@ -130,6 +136,8 @@ export interface PurchaseOrderDto {
   pharmacistSipaSnapshot: string;
   status: PurchaseOrderStatus;
   emailSentAt: string | null;
+  marketplaceRequestId: string | null;
+  emailDelivery: MarketplacePurchaseOrderEmailDeliveryDto | null;
   notes: string | null;
   createdAt: string;
   items?: Array<{
@@ -139,6 +147,12 @@ export interface PurchaseOrderDto {
     baseUnit?: string;
     orderedBaseQty: number;
     estimatedUnitCost?: string | null;
+    marketplaceRequirementId?: string | null;
+    offerVersionId?: string | null;
+    quantityPacks?: number | null;
+    packageLabel?: string | null;
+    unitsPerPack?: number | null;
+    pricePerPack?: number | null;
   }>;
 }
 
@@ -763,6 +777,23 @@ export const marketplaceApi = {
       API_ROUTES.MARKETPLACE.VALIDATE_SELECTION,
       dto,
     ),
+  createPurchaseReview: (dto: MarketplacePurchaseReviewRequestDto) =>
+    apiClient.post<MarketplacePurchaseReviewDto>(
+      API_ROUTES.MARKETPLACE.REVIEW_PURCHASE_REQUEST,
+      dto,
+    ),
+  getPurchaseReview: (token: string) =>
+    apiClient.get<MarketplacePurchaseReviewDto>(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_REVIEW(token)),
+  issuePurchaseRequest: (dto: IssueMarketplacePurchaseRequestRequestDto, idempotencyKey: string) =>
+    apiClient.post<IssueMarketplacePurchaseRequestResponseDto>(
+      API_ROUTES.MARKETPLACE.ISSUE_PURCHASE_REQUEST,
+      dto,
+      { headers: { 'Idempotency-Key': idempotencyKey } },
+    ),
+  listPurchaseRequests: () =>
+    apiClient.get<MarketplacePurchaseRequestDto[]>(API_ROUTES.MARKETPLACE.PURCHASE_REQUESTS),
+  getPurchaseRequest: (requestId: string) =>
+    apiClient.get<MarketplacePurchaseRequestDto>(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(requestId)),
 };
 
 export const inventoryApi = {
@@ -855,7 +886,12 @@ export const procurementApi = {
     >(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, params);
     return normalizePaginated(res, params?.page ?? 1, params?.limit ?? 20);
   },
-  retryEmail: (id: string) => apiClient.post<PurchaseOrderDto>(API_ROUTES.PROCUREMENT.RESEND_PURCHASE_ORDER(id)),
+  retryEmail: (id: string, idempotencyKey?: string) =>
+    apiClient.post<PurchaseOrderDto>(
+      API_ROUTES.PROCUREMENT.RESEND_PURCHASE_ORDER(id),
+      {},
+      { headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined },
+    ),
   createPurchaseOrder: (dto: CreatePurchaseOrderRequestDto) =>
     apiClient.post<PurchaseOrderDto>(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, {
       ...dto,

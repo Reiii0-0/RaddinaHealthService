@@ -4,6 +4,12 @@ import {
   categories,
   medicineBatches,
   medicines,
+  marketplacePurchaseEmailAttempts,
+  marketplacePurchaseIssueAttempts,
+  marketplacePurchaseRequestGroups,
+  marketplacePurchaseRequestRequirements,
+  marketplacePurchaseRequests,
+  marketplacePurchaseReviews,
   marketplaceOfferImportRows,
   marketplaceOfferImports,
   medicineUomConversions,
@@ -47,8 +53,14 @@ export async function seedDatabase(): Promise<void> {
 
   await db.transaction(async (tx) => {
     // Bersihkan tabel dari child ke parent agar eksekusi ulang selalu idempoten dan deterministik
+    await tx.delete(marketplacePurchaseEmailAttempts);
+    await tx.delete(marketplacePurchaseRequestGroups);
     await tx.delete(purchaseOrderItems);
     await tx.delete(purchaseOrders);
+    await tx.delete(marketplacePurchaseIssueAttempts);
+    await tx.delete(marketplacePurchaseReviews);
+    await tx.delete(marketplacePurchaseRequestRequirements);
+    await tx.delete(marketplacePurchaseRequests);
     await tx.delete(supplierOfferVersions);
     await tx.delete(supplierOfferPublications);
     await tx.delete(marketplaceOfferImportRows);

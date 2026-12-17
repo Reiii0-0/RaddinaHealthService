@@ -4,6 +4,9 @@ import type {
   MarketplaceOfferBlockedReason,
   MarketplaceOfferDto,
   MarketplaceOffersResponseDto,
+  MarketplacePurchaseReviewDto,
+  MarketplacePurchaseRequestDto,
+  MarketplacePurchaseRequestGroupDto,
   MedicineSummaryDto,
   ValidateMarketplaceSelectionResponseDto,
 } from '@shared/api-contracts';
@@ -11,6 +14,7 @@ import { navigateTo } from '@/components/layout/AppShell';
 import { ApiError, marketplaceApi, medicinesApi } from '@/lib/api-client';
 import { formatDateId, formatNumberId, formatRupiah, formatRupiahCost } from '@/lib/formatters';
 import { useWorstCaseMode } from '@/lib/worst-case-fixtures';
+import { useAuthStore } from '@/stores/auth.store';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const control = 'min-h-10 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action disabled:opacity-50';
@@ -110,6 +114,8 @@ export function MarketplaceOffersPage() {
   const rawMedicineId = params.get('medicineId') ?? '';
   const origin = params.get('origin') === 'DEFEKTA' ? 'DEFEKTA' : 'MARKETPLACE';
   const requested = parseQuantity(params.get('requestedBaseQty'));
+  const reviewToken = params.get('reviewToken') ?? '';
+  const requestId = params.get('requestId') ?? '';
   const medicineId = worstCase ? sampleMedicine.id : uuidPattern.test(rawMedicineId) ? rawMedicineId : '';
 
   function selectMedicine(id: string) {
@@ -130,6 +136,11 @@ export function MarketplaceOffersPage() {
         </div>
         <button type="button" className={secondary} onClick={() => navigateTo('/marketplace-imports')}>Impor penawaran PBF</button>
       </header>
+      {reviewToken ? (
+        /^[A-Za-z0-9_-]{20,128}$/u.test(reviewToken)
+          ? <PurchaseReviewWorkspace key={reviewToken} token={reviewToken} />
+          : <p role="alert" className="border-y border-danger py-4 text-sm text-danger-ink">Review SP tidak dapat dibuka karena token tidak sesuai format. Kembali ke Marketplace PBF dan buat review baru.</p>
+      ) : <>
       {worstCase ? (
         <p className="rounded-control border border-warn-line bg-cream px-4 py-3 text-sm text-warn-ink">
           Data simulasi. Jumlah kemasan bisa diubah untuk melihat ringkasan, sedangkan validasi server tersedia di mode data normal.
@@ -166,12 +177,13 @@ export function MarketplaceOffersPage() {
         </section>
       )}
       {medicineId ? (
-        <OfferWorkspace key={`${medicineId}:${origin}:${requested}:${worstCase}`} medicineId={medicineId} origin={origin} initialQuantity={worstCase ? 10_000 : requested} worstCase={worstCase} />
+        <OfferWorkspace key={`${medicineId}:${origin}:${requested}:${requestId}:${worstCase}`} medicineId={medicineId} origin={origin} initialQuantity={worstCase ? 10_000 : requested} requestId={requestId} worstCase={worstCase} />
       ) : (
         <p className="border-t border-line py-5 text-sm text-ink-soft">
           {rawMedicineId ? 'Penawaran belum bisa dibuka karena ID obat tidak valid. Cari dan pilih kembali obat dari katalog.' : 'Pilih obat dari hasil pencarian untuk melihat penawaran yang sudah terbit.'}
         </p>
       )}
+      </>}
     </div>
   );
 }
@@ -180,10 +192,12 @@ interface OfferWorkspaceProps {
   medicineId: string;
   origin: 'DEFEKTA' | 'MARKETPLACE';
   initialQuantity: number | null;
+  requestId: string;
   worstCase: boolean;
 }
 
-function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: OfferWorkspaceProps) {
+function OfferWorkspace({ medicineId, origin, initialQuantity, requestId, worstCase }: OfferWorkspaceProps) {
+  const user = useAuthStore((state) => state.user);
   const [quantity, setQuantity] = useState(initialQuantity?.toString() ?? '');
   const [packs, setPacks] = useState<Record<string, string>>({});
   const [data, setData] = useState<MarketplaceOffersResponseDto | null>(() => worstCase ? sampleOffers(medicineId) : null);
@@ -194,6 +208,26 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
   const [validating, setValidating] = useState(false);
   const [result, setResult] = useState<ValidateMarketplaceSelectionResponseDto | null>(null);
   const [validationError, setValidationError] = useState<{ message: string; issues: string[] } | null>(null);
+  const [reviewError, setReviewError] = useState('');
+  const [openingReview, setOpeningReview] = useState(false);
+  const [purchaseRequest, setPurchaseRequest] = useState<MarketplacePurchaseRequestDto | null>(null);
+
+  useEffect(() => {
+    if (!requestId || worstCase) {
+      setPurchaseRequest(null);
+      return;
+    }
+    let cancelled = false;
+    void marketplaceApi.getPurchaseRequest(requestId).then((request) => {
+      if (cancelled) return;
+      const requirement = request.requirements.find((item) => item.medicineId === medicineId);
+      setPurchaseRequest(request);
+      if (requirement) setQuantity(String(requirement.notOrderedBaseQty));
+    }).catch((error: unknown) => {
+      if (!cancelled) setReviewError(errorMessage(error, 'Sisa kebutuhan gagal dimuat karena respons server tidak diterima. Periksa Pesanan terbaru lalu muat ulang.'));
+    });
+    return () => { cancelled = true; };
+  }, [requestId, medicineId, worstCase]);
 
   useEffect(() => {
     if (worstCase) return;
@@ -232,6 +266,9 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
   const supplierCount = new Set(listed.map(({ offer }) => offer.supplierId)).size;
   const units = data?.baseUnit ?? '';
   const validation = result?.requirements[0];
+  const excludedSupplierIds = new Set(
+    purchaseRequest?.groups.filter((group) => group.purchaseOrderId).map((group) => group.supplierId) ?? [],
+  );
 
   function updateSelection() {
     setResult(null);
@@ -255,6 +292,7 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
       return;
     }
     updateSelection();
+    setReviewError('');
     setValidating(true);
     try {
       setResult(await marketplaceApi.validateSelection({
@@ -270,6 +308,27 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
       if (error instanceof ApiError && error.errorCode === 'SELECTION_STALE') reloadOffers();
     } finally {
       setValidating(false);
+    }
+  }
+
+  async function openReview() {
+    if (!result?.readyForSpReview || !requested || openingReview) return;
+    setOpeningReview(true);
+    setReviewError('');
+    try {
+      const selections = listed.map(({ offer, quantityPacks }) => ({
+        offerVersionId: offer.offerVersionId,
+        quantityPacks,
+      }));
+      const review = await marketplaceApi.createPurchaseReview(requestId
+        ? { requestId, selections }
+        : { origin, requirements: [{ medicineId, requestedBaseQty: requested }], selections });
+      navigateTo(`/marketplace?${new URLSearchParams({ reviewToken: review.reviewToken })}`);
+    } catch (error) {
+      setReviewError(errorMessage(error, 'Review SP gagal dibuat karena respons server tidak diterima. Muat ulang penawaran dan validasi pilihan kembali.'));
+      if (error instanceof ApiError && error.errorCode === 'SELECTION_INVALID') reloadOffers();
+    } finally {
+      setOpeningReview(false);
     }
   }
 
@@ -303,7 +362,7 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
           </div>
           <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
             {offers.map((offer) => (
-              <OfferRow key={offer.offerVersionId} offer={offer} baseUnit={units} packs={packs[offer.offerVersionId] ?? ''} disabled={loadingOffers || validating} onChange={(value) => {
+              <OfferRow key={offer.offerVersionId} offer={offer} baseUnit={units} packs={packs[offer.offerVersionId] ?? ''} alreadyOrdered={excludedSupplierIds.has(offer.supplierId)} disabled={loadingOffers || validating || excludedSupplierIds.has(offer.supplierId)} onChange={(value) => {
                 setPacks((previous) => ({ ...previous, [offer.offerVersionId]: value }));
                 updateSelection();
               }} />
@@ -336,6 +395,18 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
                 {validationError.issues.length > 0 && <ul className="list-disc space-y-1 pl-5">{validationError.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
               </div>
             )}
+            {result?.readyForSpReview && user?.role === 'PHARMACIST' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+                <p className="text-sm text-ink-soft">Pilihan lengkap. Harga dan kemasan akan dikunci dari versi penawaran yang tersimpan.</p>
+                <button type="button" className={primary} disabled={openingReview} onClick={() => void openReview()}>
+                  {openingReview ? 'Menyimpan review…' : 'Tinjau draf SP'}
+                </button>
+              </div>
+            )}
+            {result?.readyForSpReview && user?.role !== 'PHARMACIST' && (
+              <p className="border-t border-line pt-3 text-sm text-ink-soft">Review dan penerbitan SP memerlukan akun Apoteker.</p>
+            )}
+            {reviewError && <p role="alert" className="border-t border-danger pt-3 text-sm text-danger-ink">{reviewError}</p>}
           </div>
         </form>
       )}
@@ -343,11 +414,251 @@ function OfferWorkspace({ medicineId, origin, initialQuantity, worstCase }: Offe
   );
 }
 
-function OfferRow({ offer, baseUnit, packs, disabled, onChange }: {
+function PurchaseReviewWorkspace({ token }: { token: string }) {
+  const user = useAuthStore((state) => state.user);
+  const [review, setReview] = useState<MarketplacePurchaseReviewDto | null>(null);
+  const [request, setRequest] = useState<MarketplacePurchaseRequestDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [issuing, setIssuing] = useState(false);
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+  const canIssue = user?.role === 'PHARMACIST' && Boolean(user.isSipaActive);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    void marketplaceApi.getPurchaseReview(token).then((loadedReview) => {
+      if (cancelled) return;
+      setReview(loadedReview);
+      setRequest(null);
+    }).catch((loadError: unknown) => {
+      if (!cancelled) setError(errorMessage(loadError, 'Review SP gagal dimuat karena respons server tidak diterima. Kembali ke Marketplace PBF dan buat review baru.'));
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [token]);
+
+  async function refreshRequest(requestId: string) {
+    const savedRequest = await marketplaceApi.getPurchaseRequest(requestId);
+    setRequest(savedRequest);
+  }
+
+  async function issue() {
+    if (!canIssue || !review || issuing) return;
+    setIssuing(true);
+    setError('');
+    setInfo('');
+    try {
+      const result = await marketplaceApi.issuePurchaseRequest(
+        { reviewToken: token },
+        `marketplace-issue-${token}`,
+      );
+      setRequest(result);
+    } catch (issueError) {
+      const message = errorMessage(issueError, 'Penerbitan belum menerima hasil akhir. Periksa kebutuhan tersimpan sebelum mengulang.');
+      if (issueError instanceof ApiError && issueError.errorCode === 'ISSUE_IN_PROGRESS') {
+        setInfo(message);
+        if (review.requestId) await refreshRequest(review.requestId).catch(() => undefined);
+      } else if (issueError instanceof ApiError && issueError.errorCode === 'REVIEW_ALREADY_CONFIRMED'
+        && issueError.details && typeof issueError.details === 'object'
+        && typeof (issueError.details as { requestId?: unknown }).requestId === 'string') {
+        await refreshRequest((issueError.details as { requestId: string }).requestId).catch(() => setError(message));
+      } else {
+        setError(message);
+      }
+    } finally {
+      setIssuing(false);
+    }
+  }
+
+  const backToSelection = () => {
+    if (!review) return;
+    const first = review.drafts[0]?.items[0];
+    if (!first) {
+      navigateTo('/marketplace');
+      return;
+    }
+    const requestedBaseQty = review.drafts.flatMap((draft) => draft.items)
+      .filter((item) => item.medicineId === first.medicineId)
+      .reduce((total, item) => total + item.orderedBaseQty, 0);
+    const params = new URLSearchParams({
+      origin: review.origin,
+      medicineId: first.medicineId,
+      requestedBaseQty: String(requestedBaseQty),
+      ...(review.requestId ? { requestId: review.requestId } : {}),
+    });
+    navigateTo(`/marketplace?${params}`);
+  };
+
+  return (
+    <section aria-labelledby="marketplace-review-heading" className="space-y-5 border-t border-line pt-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id="marketplace-review-heading" className="text-lg font-semibold text-ink">Review draf SP</h2>
+          <p className="mt-1 text-sm text-ink-soft">Periksa pemasok, jumlah kemasan, isi per kemasan, dan subtotal sebelum menerbitkan.</p>
+        </div>
+        {review && !request && <button type="button" className={secondary} onClick={backToSelection}>Ubah pilihan</button>}
+      </div>
+      {loading && <p role="status" className="border-y border-line py-4 text-sm text-ink-soft">Memuat review tersimpan…</p>}
+      {error && <p role="alert" className="border-y border-danger py-3 text-sm text-danger-ink">{error}</p>}
+      {info && <p role="status" className="border-y border-warn-line py-3 text-sm text-warn-ink">{info}</p>}
+      {review && !request && !loading && (
+        <>
+          <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
+            {review.drafts.map((draft) => (
+              <li key={draft.supplierId} className="space-y-3 p-4 sm:p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <h3 className="break-words text-base font-semibold text-ink">{draft.supplierName}</h3>
+                  <p className="text-sm font-semibold tabular-nums text-ink">Subtotal {formatRupiah(draft.subtotal)}</p>
+                </div>
+                <div className="divide-y divide-line lg:hidden">
+                  {draft.items.map((item) => (
+                    <div key={`${item.offerVersionId}:${item.medicineId}`} className="py-3 first:pt-0 last:pb-0">
+                      <p className="font-medium text-ink">{item.medicineName}</p>
+                      <p className="mt-0.5 text-xs text-ink-soft">{item.medicineSku}</p>
+                      <dl className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm">
+                        <dt className="text-ink-soft">Jumlah kemasan</dt>
+                        <dd className="text-right tabular-nums text-ink">{formatNumberId(item.quantityPacks)} {item.packageLabel}</dd>
+                        <dt className="text-ink-soft">Jumlah satuan dasar</dt>
+                        <dd className="text-right tabular-nums text-ink">{formatNumberId(item.orderedBaseQty)} {item.baseUnit}</dd>
+                        <dt className="text-ink-soft">Harga per kemasan</dt>
+                        <dd className="text-right tabular-nums text-ink">{formatRupiah(item.pricePerPack)}</dd>
+                        <dt className="font-semibold text-ink">Subtotal</dt>
+                        <dd className="text-right font-semibold tabular-nums text-ink">{formatRupiah(item.subtotal)}</dd>
+                      </dl>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto lg:block">
+                  <table className="w-full min-w-[620px] text-left text-sm">
+                    <thead className="border-b border-line text-xs text-ink-soft">
+                      <tr><th className="py-2 pr-3 font-medium">Obat</th><th className="px-3 py-2 text-right font-medium">Kemasan</th><th className="px-3 py-2 text-right font-medium">Harga / kemasan</th><th className="pl-3 py-2 text-right font-medium">Subtotal</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {draft.items.map((item) => (
+                        <tr key={`${item.offerVersionId}:${item.medicineId}`}>
+                          <td className="py-3 pr-3"><span className="font-medium text-ink">{item.medicineName}</span><span className="mt-0.5 block text-xs text-ink-soft">{item.medicineSku}</span></td>
+                          <td className="px-3 py-3 text-right tabular-nums text-ink">{formatNumberId(item.quantityPacks)} {item.packageLabel}<span className="block text-xs text-ink-soft">{formatNumberId(item.orderedBaseQty)} {item.baseUnit} · {formatNumberId(item.unitsPerPack)} per {item.packageLabel}</span></td>
+                          <td className="px-3 py-3 text-right tabular-nums text-ink">{formatRupiah(item.pricePerPack)}</td>
+                          <td className="pl-3 py-3 text-right font-semibold tabular-nums text-ink">{formatRupiah(item.subtotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-y border-line py-4">
+            <div>
+              <p className="text-sm text-ink-soft">Subtotal seluruh SP</p>
+              <p className="text-xl font-semibold tabular-nums text-ink">{formatRupiah(review.subtotal)}</p>
+              <p className="mt-1 text-xs text-ink-soft">Ongkos kirim belum diketahui.</p>
+            </div>
+            <button type="button" className={primary} disabled={!canIssue || issuing} onClick={() => void issue()}>
+              {issuing ? 'Menerbitkan SP…' : `Terbitkan ${formatNumberId(review.drafts.length)} SP dan kirim email`}
+            </button>
+          </div>
+          {!canIssue && <p className="text-sm text-warn-ink">Penerbitan memerlukan akun Apoteker dengan SIPA aktif. Draf ini tetap tersimpan untuk ditinjau.</p>}
+        </>
+      )}
+      {request && (
+        <PurchaseRequestResult request={request} onRefresh={() => void refreshRequest(request.requestId)} onRetryIssue={() => void issue()} canIssue={canIssue} issuing={issuing} />
+      )}
+    </section>
+  );
+}
+
+function PurchaseRequestResult({ request, onRefresh, onRetryIssue, canIssue, issuing }: {
+  request: MarketplacePurchaseRequestDto;
+  onRefresh: () => void;
+  onRetryIssue: () => void;
+  canIssue: boolean;
+  issuing: boolean;
+}) {
+  const hasIssuing = request.groups.some((group) => group.issueStatus === 'ISSUING');
+  const needsFollowUp = request.groups.some((group) => group.issueStatus === 'REVIEW_REQUIRED' || group.issueStatus === 'ISSUE_FAILED');
+  const firstRemaining = request.requirements.find((requirement) => requirement.notOrderedBaseQty > 0);
+  return (
+    <div className="space-y-4 border-t border-line pt-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold text-ink">Kebutuhan tersimpan · {request.state === 'ALL_ISSUED' ? 'Semua kebutuhan dipesan' : request.state === 'PARTIALLY_ISSUED' ? 'Sebagian SP terbit' : 'Belum ada SP terbit'}</h3>
+          <p className="mt-1 text-sm text-ink-soft">{request.requirements.map((item) => `${item.medicineName}: ${formatNumberId(item.orderedBaseQty)} / ${formatNumberId(item.requestedBaseQty)} ${item.baseUnit} dipesan · ${formatNumberId(item.awaitingReceiptBaseQty)} menunggu faktur`).join(' · ')}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {hasIssuing && canIssue && <button type="button" className={secondary} disabled={issuing} onClick={onRetryIssue}>{issuing ? 'Memeriksa…' : 'Periksa hasil penerbitan'}</button>}
+          <button type="button" className={secondary} onClick={onRefresh}>Muat ulang status</button>
+          <button type="button" className={secondary} onClick={() => navigateTo('/defekta')}>Buka Pesanan terbaru</button>
+        </div>
+      </div>
+      <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
+        {request.groups.map((group) => <PurchaseRequestGroup key={group.supplierId} group={group} requestId={request.requestId} />)}
+      </ul>
+      {needsFollowUp && firstRemaining && (
+        <button type="button" className={primary} onClick={() => {
+          navigateTo(`/marketplace?${new URLSearchParams({
+            origin: request.origin,
+            requestId: request.requestId,
+            medicineId: firstRemaining.medicineId,
+            requestedBaseQty: String(firstRemaining.notOrderedBaseQty),
+          })}`);
+        }}>
+          Tinjau ulang sisa {formatNumberId(firstRemaining.notOrderedBaseQty)} {firstRemaining.baseUnit}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function PurchaseRequestGroup({ group, requestId }: { group: MarketplacePurchaseRequestGroupDto; requestId: string }) {
+  const issueLabel = group.issueStatus === 'ISSUED'
+    ? `SP terbit · ${group.spNumber ?? 'nomor belum dimuat'}`
+    : group.issueStatus === 'ISSUING' ? 'Penerbitan SP sedang berjalan'
+      : group.issueStatus === 'REVIEW_REQUIRED' ? 'Penawaran perlu ditinjau ulang'
+        : 'Penerbitan SP gagal';
+  const emailLabel = group.emailStatus === 'SENT' ? 'Email diterima server'
+    : group.emailStatus === 'FAILED' ? 'Email gagal dikirim'
+      : group.emailStatus === 'DELIVERY_UNKNOWN' ? 'Hasil email belum pasti'
+        : group.emailStatus === 'SENDING' ? 'Email sedang dikirim'
+          : group.emailStatus === 'NOT_ATTEMPTED' ? 'Email belum dicoba' : 'Email tidak berlaku';
+  return (
+    <li className="space-y-3 p-4 sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4 className="break-words font-semibold text-ink">{group.supplierName}</h4>
+          <p className="mt-1 text-sm text-ink-soft">{issueLabel} · {emailLabel}</p>
+          {group.issue && <p role="status" className="mt-2 max-w-[72ch] text-sm text-warn-ink">{group.issue.message}</p>}
+          {group.emailIssue && <p role="status" className="mt-2 text-sm text-danger-ink">Kode email {group.emailIssue.code}{group.emailIssue.retryable ? ' · dapat dicoba ulang' : ' · perlu verifikasi sebelum tindakan lain'}</p>}
+        </div>
+        <p className="text-sm font-semibold tabular-nums text-ink">{formatRupiah(group.subtotal)}</p>
+      </div>
+      <details className="text-sm">
+        <summary className="inline-flex min-h-9 cursor-pointer items-center font-semibold text-action underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">Lihat rincian {group.spNumber ? `SP ${group.spNumber}` : 'pilihan PBF'}</summary>
+        <ul className="mt-3 divide-y divide-line border-y border-line">
+          {group.items.map((item) => (
+            <li key={`${item.offerVersionId}:${item.medicineId}`} className="flex flex-wrap justify-between gap-3 py-2">
+              <span>{item.medicineName} · {formatNumberId(item.orderedBaseQty)} {item.baseUnit}</span>
+              <span className="tabular-nums">{formatNumberId(item.quantityPacks)} {item.packageLabel} × {formatRupiah(item.pricePerPack)}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      {group.emailStatus === 'FAILED' && group.purchaseOrderId && (
+        <button type="button" className={secondary} onClick={() => navigateTo(`/defekta?purchaseRequest=${requestId}&purchaseOrder=${group.purchaseOrderId}`)}>
+          Buka Pesanan terbaru untuk kirim ulang email
+        </button>
+      )}
+    </li>
+  );
+}
+
+function OfferRow({ offer, baseUnit, packs, disabled, alreadyOrdered, onChange }: {
   offer: MarketplaceOfferDto;
   baseUnit: string;
   packs: string;
   disabled: boolean;
+  alreadyOrdered: boolean;
   onChange: (value: string) => void;
 }) {
   const stockLabel = offer.availability === 'UNREPORTED'
@@ -361,6 +672,7 @@ function OfferRow({ offer, baseUnit, packs, disabled, onChange }: {
         <h3 className="break-words text-sm font-semibold text-ink">{offer.supplierName}</h3>
         <p className="mt-1 break-all text-xs text-ink-soft">{offer.supplierSku}</p>
         {blocked && <p className="mt-2 text-xs font-semibold text-danger-ink">{blocked}</p>}
+        {alreadyOrdered && <p className="mt-2 text-xs font-semibold text-ink-soft">PBF ini sudah memiliki SP pada kebutuhan ini.</p>}
       </div>
       <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 text-sm tabular-nums sm:grid-cols-3">
         <div><dt className="text-xs text-ink-soft">Kemasan</dt><dd className="break-words text-ink">{formatNumberId(offer.unitsPerPack)} {baseUnit} / {offer.packageLabel}</dd></div>
