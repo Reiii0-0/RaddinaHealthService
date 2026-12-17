@@ -10,6 +10,7 @@ import {
   boolean,
   date,
   timestamp,
+  jsonb,
   uniqueIndex,
   index,
   check,
@@ -191,6 +192,67 @@ export const suppliers = pgTable('suppliers', {
     .notNull()
     .defaultNow(),
 });
+
+export const marketplaceOfferImports = pgTable(
+  'marketplace_offer_imports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    supplierId: uuid('supplier_id')
+      .notNull()
+      .references(() => suppliers.id, { onDelete: 'restrict' }),
+    uploadedByUserId: uuid('uploaded_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    fileName: varchar('file_name', { length: 255 }).notNull(),
+    fileSha256: varchar('file_sha256', { length: 64 }).notNull(),
+    fileSizeBytes: integer('file_size_bytes').notNull(),
+    status: varchar('status', { length: 32 }).notNull().default('PREVIEW_READY'),
+    totalRows: integer('total_rows').notNull(),
+    validUnmappedRows: integer('valid_unmapped_rows').notNull(),
+    invalidRows: integer('invalid_rows').notNull(),
+    uploadedAt: timestamp('uploaded_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_marketplace_offer_import_supplier_hash').on(
+      table.supplierId,
+      table.fileSha256,
+    ),
+    index('idx_marketplace_offer_import_uploaded_at').on(table.uploadedAt),
+    check('chk_marketplace_offer_import_file_size', sql`${table.fileSizeBytes} > 0`),
+    check(
+      'chk_marketplace_offer_import_summary_nonneg',
+      sql`${table.totalRows} >= 0 AND ${table.validUnmappedRows} >= 0 AND ${table.invalidRows} >= 0`,
+    ),
+  ],
+);
+
+export const marketplaceOfferImportRows = pgTable(
+  'marketplace_offer_import_rows',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    importId: uuid('import_id')
+      .notNull()
+      .references(() => marketplaceOfferImports.id, { onDelete: 'cascade' }),
+    sourceLine: integer('source_line').notNull(),
+    status: varchar('status', { length: 32 }).notNull(),
+    rawCells: jsonb('raw_cells').$type<Record<string, string | null>>().notNull(),
+    values: jsonb('values').$type<Record<string, unknown> | null>(),
+    issues: jsonb('issues').$type<Array<Record<string, unknown>>>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_marketplace_offer_import_row_source_line').on(
+      table.importId,
+      table.sourceLine,
+    ),
+    index('idx_marketplace_offer_import_row_status').on(table.importId, table.status),
+    check('chk_marketplace_offer_import_row_line', sql`${table.sourceLine} > 1`),
+  ],
+);
 
 export const medicineBatches = pgTable(
   'medicine_batches',
@@ -593,6 +655,10 @@ export type CategoryRow = typeof categories.$inferSelect;
 export type MedicineRow = typeof medicines.$inferSelect;
 export type MedicineUomRow = typeof medicineUomConversions.$inferSelect;
 export type SupplierRow = typeof suppliers.$inferSelect;
+export type MarketplaceOfferImportRow = typeof marketplaceOfferImports.$inferSelect;
+export type NewMarketplaceOfferImportRow = typeof marketplaceOfferImports.$inferInsert;
+export type MarketplaceOfferImportLineRow = typeof marketplaceOfferImportRows.$inferSelect;
+export type NewMarketplaceOfferImportLineRow = typeof marketplaceOfferImportRows.$inferInsert;
 export type MedicineBatchRow = typeof medicineBatches.$inferSelect;
 export type PbfInvoiceRow = typeof pbfInvoices.$inferSelect;
 export type PbfInvoiceItemRow = typeof pbfInvoiceItems.$inferSelect;

@@ -20,6 +20,9 @@ const MedicinesPage = lazy(() =>
 const PbfInvoicesPage = lazy(() =>
   import('@/pages/PbfInvoicesPage').then((module) => ({ default: module.PbfInvoicesPage })),
 );
+const MarketplaceImportPage = lazy(() =>
+  import('@/pages/MarketplaceImportPage').then((module) => ({ default: module.MarketplaceImportPage })),
+);
 const StockCardsPage = lazy(() =>
   import('@/pages/StockCardsPage').then((module) => ({ default: module.StockCardsPage })),
 );
@@ -186,6 +189,7 @@ export default function App() {
               {isAllowed && resolvedModule === 'pos' && <PosCashierPage />}
               {isAllowed && resolvedModule === 'medicines' && <MedicinesPage />}
               {isAllowed && resolvedModule === 'invoices' && <PbfInvoicesPage />}
+              {isAllowed && resolvedModule === 'marketplace-imports' && <MarketplaceImportPage />}
               {isAllowed && resolvedModule === 'stock-cards' && <StockCardsPage />}
               {isAllowed && resolvedModule === 'pareto-defekta' && (
                 <ParetoDefektaPage

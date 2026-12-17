@@ -2,12 +2,22 @@ import { INestApplication, HttpStatus } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/main';
 import { resetAndSeedDatabase, closeDatabasePool, assertTestDatabase } from './helpers/test-db.helper';
 import { db } from '../src/db';
-import { categories, medicines, suppliers, medicineBatches, stockCards } from '../src/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  categories,
+  medicines,
+  suppliers,
+  medicineBatches,
+  stockCards,
+  marketplaceOfferImports,
+  marketplaceOfferImportRows,
+} from '../src/db/schema';
+import { count, eq } from 'drizzle-orm';
 
 describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
   let app: INestApplication;
@@ -1276,6 +1286,166 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
         .send({ phone: '08123456789' })
         .expect(HttpStatus.NOT_FOUND);
       expect(sup404.body.statusCode).toBe(404);
+    });
+  });
+
+  describe('PR-01 Marketplace PBF: impor penawaran CSV', () => {
+    const fixturePath = (name: string) => join(__dirname, 'fixtures', 'marketplace-pbf', name);
+    const upload = (token: string, name = 'campuran-gagal-baris.csv') =>
+      request(app.getHttpServer())
+        .post('/api/v1/marketplace/offer-imports')
+        .set('Authorization', `Bearer ${token}`)
+        .field('supplierId', seededSupplierId)
+        .attach('file', readFileSync(fixturePath(name)), {
+          filename: name,
+          contentType: 'text/csv',
+        });
+
+    it('menyimpan semua hasil baris dan membuka ulang preview campuran setelah request baru', async () => {
+      const uploaded = await upload(ownerToken).expect(HttpStatus.CREATED);
+
+      expect(uploaded.headers.location).toBe(
+        `/api/v1/marketplace/offer-imports/${uploaded.body.id}`,
+      );
+      expect(uploaded.body).toMatchObject({
+        supplier: { id: seededSupplierId },
+        status: 'PREVIEW_READY',
+        summary: { totalRows: 3, validUnmappedRows: 2, invalidRows: 1 },
+      });
+
+      const preview = await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
+        .query({ page: 1, limit: 2 })
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+
+      expect(preview.body).toMatchObject({
+        id: uploaded.body.id,
+        page: 1,
+        limit: 2,
+        matchedRows: 3,
+        summary: { totalRows: 3, validUnmappedRows: 2, invalidRows: 1 },
+      });
+      expect(preview.body.rows.map((row: { sourceLine: number }) => row.sourceLine)).toEqual([2, 3]);
+      expect(preview.body.rows[0].rawCells.available_packs).toBe('60');
+      expect(preview.body.rows[1]).toMatchObject({
+        status: 'INVALID',
+        rawCells: { price_per_pack: '', available_packs: '0' },
+        issues: [{ code: 'REQUIRED_VALUE', sourceLine: 3, column: 'price_per_pack' }],
+      });
+
+      const reloaded = await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}?page=2&limit=2`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.OK);
+      expect(reloaded.body.rows).toHaveLength(1);
+      expect(reloaded.body.rows[0].sourceLine).toBe(4);
+    });
+
+    it('mengembalikan impor tersimpan untuk byte identik, termasuk unggahan serentak', async () => {
+      const [first, second] = await Promise.all([
+        upload(ownerToken).then((response) => response),
+        upload(ownerToken).then((response) => response),
+      ]);
+
+      expect([first.status, second.status].sort()).toEqual([200, 201]);
+      expect(first.body.id).toBe(second.body.id);
+      const [imports] = await db
+        .select({ total: count() })
+        .from(marketplaceOfferImports);
+      const [rows] = await db
+        .select({ total: count() })
+        .from(marketplaceOfferImportRows);
+      expect(Number(imports.total)).toBe(1);
+      expect(Number(rows.total)).toBe(3);
+    });
+
+    it('membatasi upload dan preview untuk OWNER serta PHARMACIST', async () => {
+      await upload(cashierToken).expect(HttpStatus.FORBIDDEN);
+      await request(app.getHttpServer())
+        .post('/api/v1/marketplace/offer-imports')
+        .field('supplierId', seededSupplierId)
+        .expect(HttpStatus.UNAUTHORIZED);
+
+      const uploaded = await upload(pharmacistToken).expect(HttpStatus.CREATED);
+      await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .expect(HttpStatus.FORBIDDEN);
+      await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
+        .expect(HttpStatus.UNAUTHORIZED);
+    });
+
+    it('membedakan kegagalan file, batas ukuran, dan ekstensi yang tidak didukung', async () => {
+      const headerFailure = await upload(ownerToken, 'gagal-header.csv').expect(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(headerFailure.body.errorCode).toBe('CSV_FILE_INVALID');
+      expect(headerFailure.body.details.issues.map((issue: { code: string }) => issue.code)).toEqual([
+        'MISSING_HEADER',
+        'UNKNOWN_HEADER',
+      ]);
+
+      await request(app.getHttpServer())
+        .post('/api/v1/marketplace/offer-imports')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .field('supplierId', seededSupplierId)
+        .attach('file', Buffer.from('dummy'), { filename: 'penawaran.txt', contentType: 'text/plain' })
+        .expect(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+
+      const tooLarge = Buffer.alloc(1_048_577, 0x61);
+      const oversized = await request(app.getHttpServer())
+        .post('/api/v1/marketplace/offer-imports')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .field('supplierId', seededSupplierId)
+        .attach('file', tooLarge, { filename: 'besar.csv', contentType: 'text/csv' })
+        .expect(HttpStatus.PAYLOAD_TOO_LARGE);
+      expect(oversized.body.message).toContain('1 MiB (1.048.576 byte)');
+
+      await request(app.getHttpServer())
+        .post('/api/v1/marketplace/offer-imports')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ supplierId: seededSupplierId })
+        .expect(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+    });
+
+    it('menolak PBF nonaktif dan tetap membuka pratinjau yang sudah tersimpan', async () => {
+      const uploaded = await upload(ownerToken).expect(HttpStatus.CREATED);
+      await db.update(suppliers).set({ isActive: false }).where(eq(suppliers.id, seededSupplierId));
+
+      const inactive = await upload(ownerToken, 'valid-pbf-b.csv').expect(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(inactive.body.errorCode).toBe('SUPPLIER_INACTIVE');
+      await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.OK);
+    });
+
+    it('menerapkan filter status dan paginasi pada seluruh baris tersimpan', async () => {
+      const uploaded = await upload(ownerToken).expect(HttpStatus.CREATED);
+      const invalid = await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
+        .query({ page: 1, limit: 1, status: 'INVALID' })
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.OK);
+      expect(invalid.body.matchedRows).toBe(1);
+      expect(invalid.body.rows[0].sourceLine).toBe(3);
+
+      const outOfRange = await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
+        .query({ page: 99, limit: 2 })
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.OK);
+      expect(outOfRange.body.rows).toEqual([]);
+      expect(outOfRange.body.matchedRows).toBe(3);
+
+      await request(app.getHttpServer())
+        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}?limit=101`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.BAD_REQUEST);
+      await request(app.getHttpServer())
+        .get('/api/v1/marketplace/offer-imports/00000000-0000-0000-0000-000000000000')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.NOT_FOUND);
     });
   });
 });

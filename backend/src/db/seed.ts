@@ -4,6 +4,8 @@ import {
   categories,
   medicineBatches,
   medicines,
+  marketplaceOfferImportRows,
+  marketplaceOfferImports,
   medicineUomConversions,
   pbfInvoiceItems,
   pbfInvoices,
@@ -44,6 +46,8 @@ export async function seedDatabase(): Promise<void> {
     // Bersihkan tabel dari child ke parent agar eksekusi ulang selalu idempoten dan deterministik
     await tx.delete(purchaseOrderItems);
     await tx.delete(purchaseOrders);
+    await tx.delete(marketplaceOfferImportRows);
+    await tx.delete(marketplaceOfferImports);
     await tx.delete(saleItemBatchAllocations);
     await tx.delete(saleItems);
     await tx.delete(salesTransactions);

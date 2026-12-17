@@ -1,0 +1,4 @@
+supplier_sku,product_name,package_label,units_per_pack,price_per_pack,min_order_packs,available_packs,observed_at,valid_until,estimated_delivery_days
+A-218,"Obat A Uji, tablet",kotak,100,20000,10,60,2026-12-16T10:00:00+07:00,2026-12-18T23:59:59+07:00,1
+A-999,"Obat ""Contoh"" Uji",kotak,100,,10,0,2026-12-16T10:00:00+07:00,2026-12-18T23:59:59+07:00,
+A-777,Obat Cadangan Uji,kotak,100,19500,10,,2026-12-16T10:00:00+07:00,2026-12-18T23:59:59+07:00,

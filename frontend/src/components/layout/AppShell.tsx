@@ -15,6 +15,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi } from '@/lib/api-client';
@@ -31,6 +32,7 @@ export type AppModuleKey =
   | 'pos'
   | 'medicines'
   | 'invoices'
+  | 'marketplace-imports'
   | 'stock-cards'
   | 'pareto-defekta'
   | 'financial-report'
@@ -68,6 +70,14 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     path: '/invoices',
     aliases: ['/invoices', '/pbf-invoices'],
     icon: FileSpreadsheet,
+    allowedRoles: ['OWNER', 'PHARMACIST'],
+  },
+  {
+    key: 'marketplace-imports',
+    label: 'Impor penawaran PBF',
+    path: '/marketplace-imports',
+    aliases: ['/marketplace-imports', '/pbf-offer-imports'],
+    icon: Upload,
     allowedRoles: ['OWNER', 'PHARMACIST'],
   },
   {
