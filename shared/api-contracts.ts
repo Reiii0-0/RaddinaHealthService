@@ -135,6 +135,10 @@ export const API_ROUTES = {
     UPLOAD_SCAN: (id: string) => `/api/v1/invoices/${id}/scan`,
     VIEW_SCAN: (id: string) => `/api/v1/invoices/${id}/scan`,
   },
+  MARKETPLACE: {
+    OFFER_IMPORTS: '/api/v1/marketplace/offer-imports',
+    OFFER_IMPORT_PREVIEW: (id: string) => `/api/v1/marketplace/offer-imports/${id}`,
+  },
   INVENTORY: {
     BATCHES: '/api/v1/inventory/batches',
     STOCK_CARDS: '/api/v1/inventory/stock-cards',
@@ -281,6 +285,69 @@ export interface SupplierDto {
   izinPbfNo: string;
   address: string;
   isActive: boolean;
+}
+
+export const MARKETPLACE_CSV_HEADERS = [
+  'supplier_sku',
+  'product_name',
+  'package_label',
+  'units_per_pack',
+  'price_per_pack',
+  'min_order_packs',
+  'available_packs',
+  'observed_at',
+  'valid_until',
+  'estimated_delivery_days',
+] as const;
+
+export type MarketplaceCsvHeader = (typeof MARKETPLACE_CSV_HEADERS)[number];
+export type MarketplaceOfferImportRowStatus = 'VALID_UNMAPPED' | 'INVALID';
+
+export interface MarketplaceOfferImportSummaryDto {
+  totalRows: number;
+  validUnmappedRows: number;
+  invalidRows: number;
+}
+
+export interface MarketplaceOfferImportDto {
+  id: string;
+  supplier: Pick<SupplierDto, 'id' | 'name'>;
+  fileName: string;
+  uploadedAt: string;
+  status: 'PREVIEW_READY';
+  summary: MarketplaceOfferImportSummaryDto;
+}
+
+export interface MarketplaceOfferImportRowDto {
+  id: string;
+  sourceLine: number;
+  status: MarketplaceOfferImportRowStatus;
+  rawCells: Record<MarketplaceCsvHeader, string | null>;
+  values: {
+    supplierSku: string;
+    productName: string;
+    packageLabel: string;
+    unitsPerPack: number;
+    pricePerPack: number;
+    minOrderPacks: number;
+    availablePacks: number | null;
+    observedAt: string;
+    validUntil: string;
+    estimatedDeliveryDays: number | null;
+  } | null;
+  issues: Array<{
+    code: string;
+    sourceLine: number | null;
+    column: MarketplaceCsvHeader | null;
+    message: string;
+  }>;
+}
+
+export interface MarketplaceOfferImportPreviewDto extends MarketplaceOfferImportDto {
+  page: number;
+  limit: number;
+  matchedRows: number;
+  rows: MarketplaceOfferImportRowDto[];
 }
 
 export interface CreateInvoiceItemInputDto {
