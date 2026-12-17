@@ -27,6 +27,7 @@ import {
 } from '@/lib/worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
 import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
+import { navigateTo } from '@/components/layout/AppShell';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 
 const secondaryBtn =
@@ -907,6 +908,7 @@ export function ParetoDefektaPage({
                       <th scope="col" className={`${cell} text-right`}>ROP</th>
                       <th scope="col" className={`${cell} text-right`}>Jumlah pesan</th>
                       <th scope="col" className={cell}>PBF rekomendasi</th>
+                      <th scope="col" className={cell}>Marketplace PBF</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -978,12 +980,30 @@ export function ParetoDefektaPage({
                               </span>
                             )}
                           </td>
+                          <td className={cell}>
+                            <button
+                              type="button"
+                              aria-label={`Bandingkan penawaran PBF untuk ${item.name}`}
+                              onClick={() => {
+                                const params = new URLSearchParams({
+                                  origin: 'DEFEKTA',
+                                  medicineId: item.medicineId,
+                                  requestedBaseQty: String(qty(item)),
+                                });
+                                navigateTo(`/marketplace?${params}`);
+                              }}
+                              disabled={!Number.isSafeInteger(qty(item)) || qty(item) < 1 || qty(item) > 1_000_000}
+                              className={`${secondaryBtn} whitespace-nowrap`}
+                            >
+                              Bandingkan penawaran PBF
+                            </button>
+                          </td>
                         </tr>
                       );
                     })}
                     {defekta.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="px-4 py-12 text-center text-ink-muted">
+                        <td colSpan={7} className="px-4 py-12 text-center text-ink-muted">
                           Tidak ada obat yang mencapai titik pesan ulang saat ini.
                         </td>
                       </tr>

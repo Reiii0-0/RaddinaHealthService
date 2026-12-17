@@ -41,6 +41,7 @@ import {
   stockCards,
   suppliers,
   supplierProducts,
+  supplierOfferVersions,
 } from '../../db/schema';
 import { CreateMedicineDto, UomConversionItemDto } from './dto/create-medicine.dto';
 import { UpdateMedicineDto } from './dto/update-medicine.dto';
@@ -596,7 +597,7 @@ export class MedicinesService {
         );
       }
 
-      const [[batchCount], [invoiceItemCount], [stockCardCount], [saleItemCount], [poItemCount], [supplierProductCount]] =
+      const [[batchCount], [invoiceItemCount], [stockCardCount], [saleItemCount], [poItemCount], [supplierProductCount], [supplierOfferVersionCount]] =
         await Promise.all([
           tx.select({ cnt: count() }).from(medicineBatches).where(eq(medicineBatches.medicineId, id)),
           tx.select({ cnt: count() }).from(pbfInvoiceItems).where(eq(pbfInvoiceItems.medicineId, id)),
@@ -604,6 +605,7 @@ export class MedicinesService {
           tx.select({ cnt: count() }).from(saleItems).where(eq(saleItems.medicineId, id)),
           tx.select({ cnt: count() }).from(purchaseOrderItems).where(eq(purchaseOrderItems.medicineId, id)),
           tx.select({ cnt: count() }).from(supplierProducts).where(eq(supplierProducts.medicineId, id)),
+          tx.select({ cnt: count() }).from(supplierOfferVersions).where(eq(supplierOfferVersions.medicineId, id)),
         ]);
 
       const totalReferences =
@@ -612,7 +614,8 @@ export class MedicinesService {
         Number(stockCardCount?.cnt ?? 0) +
         Number(saleItemCount?.cnt ?? 0) +
         Number(poItemCount?.cnt ?? 0) +
-        Number(supplierProductCount?.cnt ?? 0);
+        Number(supplierProductCount?.cnt ?? 0) +
+        Number(supplierOfferVersionCount?.cnt ?? 0);
 
       if (totalReferences > 0) {
         await tx
