@@ -69,8 +69,10 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   await configureApp(app);
   const port = Number(process.env.PORT || 3000);
-  await app.listen(port);
-  console.log(`Raddina Health Service Backend berjalan di http://localhost:${port}`);
+  const host = process.env.HOST;
+  if (host) await app.listen(port, host);
+  else await app.listen(port);
+  console.log(`Raddina Health Service Backend berjalan di http://${host || 'localhost'}:${port}`);
 }
 
 if (require.main === module) {
