@@ -19,6 +19,9 @@ import {
   type FefoItemPreviewDto,
   type LoginRequestDto,
   type MedicineSummaryDto,
+  type MarketplaceOfferImportDto,
+  type MarketplaceOfferImportPreviewDto,
+  type MarketplaceOfferImportRowStatus,
   type PaginatedResponse,
   type ParetoClass,
   type ParetoItemAnalyticsDto,
@@ -157,6 +160,17 @@ function extractMessageFromErrorPayload(status: number, payload: unknown): {
   details?: unknown;
 } {
   if (status === 413) {
+    if (payload && typeof payload === 'object') {
+      const obj = payload as Record<string, unknown>;
+      const suppliedMessage = typeof obj.message === 'string' ? obj.message.trim() : '';
+      if (suppliedMessage) {
+        return {
+          errorCode: typeof obj.errorCode === 'string' ? obj.errorCode : 'PAYLOAD_TOO_LARGE',
+          message: suppliedMessage,
+          details: obj.details ?? obj,
+        };
+      }
+    }
     return {
       errorCode: 'PAYLOAD_TOO_LARGE',
       message:
@@ -679,6 +693,24 @@ export const invoicesApi = {
     const blobUrl = URL.createObjectURL(blob);
     return { blobUrl, contentType };
   },
+};
+
+export const marketplaceApi = {
+  uploadOfferImport: (supplierId: string, file: File) =>
+    apiClient.upload<MarketplaceOfferImportDto>(
+      API_ROUTES.MARKETPLACE.OFFER_IMPORTS,
+      file,
+      'file',
+      { supplierId },
+    ),
+  offerImportPreview: (
+    id: string,
+    params?: { page?: number; limit?: number; status?: MarketplaceOfferImportRowStatus },
+  ) =>
+    apiClient.get<MarketplaceOfferImportPreviewDto>(
+      API_ROUTES.MARKETPLACE.OFFER_IMPORT_PREVIEW(id),
+      params,
+    ),
 };
 
 export const inventoryApi = {
