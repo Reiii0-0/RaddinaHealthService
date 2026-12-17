@@ -138,6 +138,8 @@ export const API_ROUTES = {
   MARKETPLACE: {
     OFFER_IMPORTS: '/api/v1/marketplace/offer-imports',
     OFFER_IMPORT_PREVIEW: (id: string) => `/api/v1/marketplace/offer-imports/${id}`,
+    OFFER_IMPORT_ROW_MAPPING: (importId: string, rowId: string) =>
+      `/api/v1/marketplace/offer-imports/${importId}/rows/${rowId}/mapping`,
   },
   INVENTORY: {
     BATCHES: '/api/v1/inventory/batches',
@@ -301,12 +303,55 @@ export const MARKETPLACE_CSV_HEADERS = [
 ] as const;
 
 export type MarketplaceCsvHeader = (typeof MARKETPLACE_CSV_HEADERS)[number];
-export type MarketplaceOfferImportRowStatus = 'VALID_UNMAPPED' | 'INVALID';
+export type MarketplaceOfferImportValidationStatus = 'INVALID' | 'VALID_UNMAPPED';
+
+export type MarketplaceOfferImportRowStatus =
+  | 'INVALID'
+  | 'VALID_UNMAPPED'
+  | 'MAPPING_REVIEW_REQUIRED'
+  | 'READY_TO_PUBLISH';
+
+export type MarketplaceOfferMappingReviewReason =
+  | 'PACKAGE_CHANGED'
+  | 'MAPPING_CHANGED'
+  | 'CATALOG_CHANGED';
 
 export interface MarketplaceOfferImportSummaryDto {
   totalRows: number;
   validUnmappedRows: number;
+  mappingReviewRequiredRows: number;
+  readyToPublishRows: number;
   invalidRows: number;
+}
+
+export interface MarketplaceOfferRowMappingDto {
+  medicineId: string;
+  medicineSku: string;
+  medicineName: string;
+  catalogUnitName: string;
+  baseUnit: string;
+  multiplierToBase: number;
+  confirmedMappingRevision: number;
+}
+
+export interface MarketplaceOfferPreviousPackageDto {
+  packageLabel: string;
+  unitsPerPack: number;
+  baseUnit: string;
+}
+
+export interface ConfirmMarketplaceOfferImportMappingRequestDto {
+  medicineId: string;
+  catalogUnitName: string;
+  expectedBaseUnit: string;
+  expectedMultiplierToBase: number;
+  expectedMappingRevision: number | null;
+}
+
+export interface ConfirmMarketplaceOfferImportMappingResponseDto {
+  importId: string;
+  row: MarketplaceOfferImportRowDto;
+  summary: MarketplaceOfferImportSummaryDto;
 }
 
 export interface MarketplaceOfferImportDto {
@@ -322,6 +367,10 @@ export interface MarketplaceOfferImportRowDto {
   id: string;
   sourceLine: number;
   status: MarketplaceOfferImportRowStatus;
+  mappingRevision: number | null;
+  mappingReviewReason: MarketplaceOfferMappingReviewReason | null;
+  previousPackage: MarketplaceOfferPreviousPackageDto | null;
+  mapping: MarketplaceOfferRowMappingDto | null;
   rawCells: Record<MarketplaceCsvHeader, string | null>;
   values: {
     supplierSku: string;

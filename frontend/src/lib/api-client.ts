@@ -14,6 +14,8 @@ import {
   type CreateMedicineRequestDto,
   type CreatePbfInvoiceRequestDto,
   type CreatePurchaseOrderRequestDto,
+  type ConfirmMarketplaceOfferImportMappingRequestDto,
+  type ConfirmMarketplaceOfferImportMappingResponseDto,
   type DefektaItemDto,
   type DrugClassification,
   type FefoItemPreviewDto,
@@ -484,6 +486,12 @@ export const apiClient = {
     options?: Omit<ApiRequestOptions, 'method' | 'body'>,
   ) => apiRequest<TResponse>(path, { ...options, method: 'POST', body }),
 
+  put: <TResponse = unknown>(
+    path: string,
+    body?: unknown,
+    options?: Omit<ApiRequestOptions, 'method' | 'body'>,
+  ) => apiRequest<TResponse>(path, { ...options, method: 'PUT', body }),
+
   patch: <TResponse = unknown>(
     path: string,
     body?: unknown,
@@ -563,6 +571,7 @@ export const categoriesApi = {
 export interface MedicineFilterParams {
   search?: string;
   activeIngredient?: string;
+  isActive?: 'true';
   categoryId?: string;
   classification?: DrugClassification | '';
   paretoClass?: ParetoClass | '';
@@ -710,6 +719,15 @@ export const marketplaceApi = {
     apiClient.get<MarketplaceOfferImportPreviewDto>(
       API_ROUTES.MARKETPLACE.OFFER_IMPORT_PREVIEW(id),
       params,
+    ),
+  confirmOfferImportRowMapping: (
+    importId: string,
+    rowId: string,
+    dto: ConfirmMarketplaceOfferImportMappingRequestDto,
+  ) =>
+    apiClient.put<ConfirmMarketplaceOfferImportMappingResponseDto>(
+      API_ROUTES.MARKETPLACE.OFFER_IMPORT_ROW_MAPPING(importId, rowId),
+      dto,
     ),
 };
 

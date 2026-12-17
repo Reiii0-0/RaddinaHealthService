@@ -193,6 +193,72 @@ export const suppliers = pgTable('suppliers', {
     .defaultNow(),
 });
 
+export interface MarketplaceOfferMappingSnapshot {
+  supplierProductId: string;
+  supplierSku: string;
+  packageLabel: string;
+  unitsPerPack: number;
+  observedAt: string;
+  medicineId: string;
+  medicineSku: string;
+  medicineName: string;
+  catalogUnitName: string;
+  baseUnit: string;
+  multiplierToBase: number;
+  confirmedMappingRevision: number;
+  confirmedByUserId: string;
+  confirmedAt: string;
+}
+
+export const supplierProducts = pgTable(
+  'supplier_products',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    supplierId: uuid('supplier_id')
+      .notNull()
+      .references(() => suppliers.id, { onDelete: 'restrict' }),
+    supplierSku: varchar('supplier_sku', { length: 64 }).notNull(),
+    packageLabel: varchar('package_label', { length: 32 }).notNull(),
+    unitsPerPack: integer('units_per_pack').notNull(),
+    observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+    medicineId: uuid('medicine_id')
+      .notNull()
+      .references(() => medicines.id, { onDelete: 'restrict' }),
+    catalogUnitNameKey: varchar('catalog_unit_name_key', { length: 96 }).notNull(),
+    baseUnit: varchar('base_unit', { length: 32 }).notNull(),
+    multiplierToBase: integer('multiplier_to_base').notNull(),
+    mappingRevision: integer('mapping_revision').notNull(),
+    confirmedByUserId: uuid('confirmed_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_supplier_product_supplier_sku').on(
+      table.supplierId,
+      table.supplierSku,
+    ),
+    index('idx_supplier_products_medicine_id').on(table.medicineId),
+    check('chk_supplier_product_units_positive', sql`${table.unitsPerPack} > 0`),
+    check('chk_supplier_product_multiplier_positive', sql`${table.multiplierToBase} > 0`),
+    check('chk_supplier_product_revision_positive', sql`${table.mappingRevision} > 0`),
+    check('chk_supplier_product_text_nonempty', sql`
+      length(trim(${table.supplierSku})) > 0 AND
+      length(trim(${table.packageLabel})) > 0 AND
+      length(trim(${table.catalogUnitNameKey})) > 0 AND
+      length(trim(${table.baseUnit})) > 0
+    `),
+  ],
+);
+
 export const marketplaceOfferImports = pgTable(
   'marketplace_offer_imports',
   {
@@ -240,6 +306,9 @@ export const marketplaceOfferImportRows = pgTable(
     rawCells: jsonb('raw_cells').$type<Record<string, string | null>>().notNull(),
     values: jsonb('values').$type<Record<string, unknown> | null>(),
     issues: jsonb('issues').$type<Array<Record<string, unknown>>>().notNull(),
+    mappingSnapshot: jsonb('mapping_snapshot')
+      .$type<MarketplaceOfferMappingSnapshot | null>()
+      .default(null),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -522,7 +591,26 @@ export const medicinesRelations = relations(medicines, ({ one, many }) => ({
   uomConversions: many(medicineUomConversions),
   batches: many(medicineBatches),
   stockCards: many(stockCards),
+  supplierProducts: many(supplierProducts),
 }));
+
+export const supplierProductsRelations = relations(
+  supplierProducts,
+  ({ one }) => ({
+    supplier: one(suppliers, {
+      fields: [supplierProducts.supplierId],
+      references: [suppliers.id],
+    }),
+    medicine: one(medicines, {
+      fields: [supplierProducts.medicineId],
+      references: [medicines.id],
+    }),
+    confirmedBy: one(users, {
+      fields: [supplierProducts.confirmedByUserId],
+      references: [users.id],
+    }),
+  }),
+);
 
 export const medicineUomConversionsRelations = relations(
   medicineUomConversions,
@@ -655,6 +743,8 @@ export type CategoryRow = typeof categories.$inferSelect;
 export type MedicineRow = typeof medicines.$inferSelect;
 export type MedicineUomRow = typeof medicineUomConversions.$inferSelect;
 export type SupplierRow = typeof suppliers.$inferSelect;
+export type SupplierProductRow = typeof supplierProducts.$inferSelect;
+export type NewSupplierProductRow = typeof supplierProducts.$inferInsert;
 export type MarketplaceOfferImportRow = typeof marketplaceOfferImports.$inferSelect;
 export type NewMarketplaceOfferImportRow = typeof marketplaceOfferImports.$inferInsert;
 export type MarketplaceOfferImportLineRow = typeof marketplaceOfferImportRows.$inferSelect;

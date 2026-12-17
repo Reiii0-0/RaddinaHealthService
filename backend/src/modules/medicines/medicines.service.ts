@@ -40,6 +40,7 @@ import {
   saleItems,
   stockCards,
   suppliers,
+  supplierProducts,
 } from '../../db/schema';
 import { CreateMedicineDto, UomConversionItemDto } from './dto/create-medicine.dto';
 import { UpdateMedicineDto } from './dto/update-medicine.dto';
@@ -581,75 +582,64 @@ export class MedicinesService {
 
   async remove(id: string): Promise<DeleteMedicineResponseDto> {
     this.assertValidUuidOrNotFound(id, 'Obat');
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(medicines)
+        .where(eq(medicines.id, id))
+        .for('update')
+        .limit(1);
 
-    const [existing] = await this.db
-      .select()
-      .from(medicines)
-      .where(eq(medicines.id, id))
-      .limit(1);
+      if (!existing) {
+        throw new NotFoundException(
+          `Penghapusan obat gagal dilakukan. Obat dengan ID ${id} tidak ditemukan di basis data. Silakan segarkan daftar katalog obat Anda.`,
+        );
+      }
 
-    if (!existing) {
-      throw new NotFoundException(
-        `Penghapusan obat gagal dilakukan. Obat dengan ID ${id} tidak ditemukan di basis data. Silakan segarkan daftar katalog obat Anda.`,
-      );
-    }
+      const [[batchCount], [invoiceItemCount], [stockCardCount], [saleItemCount], [poItemCount], [supplierProductCount]] =
+        await Promise.all([
+          tx.select({ cnt: count() }).from(medicineBatches).where(eq(medicineBatches.medicineId, id)),
+          tx.select({ cnt: count() }).from(pbfInvoiceItems).where(eq(pbfInvoiceItems.medicineId, id)),
+          tx.select({ cnt: count() }).from(stockCards).where(eq(stockCards.medicineId, id)),
+          tx.select({ cnt: count() }).from(saleItems).where(eq(saleItems.medicineId, id)),
+          tx.select({ cnt: count() }).from(purchaseOrderItems).where(eq(purchaseOrderItems.medicineId, id)),
+          tx.select({ cnt: count() }).from(supplierProducts).where(eq(supplierProducts.medicineId, id)),
+        ]);
 
-    const [[batchCount], [invoiceItemCount], [stockCardCount], [saleItemCount], [poItemCount]] =
-      await Promise.all([
-        this.db
-          .select({ cnt: count() })
-          .from(medicineBatches)
-          .where(eq(medicineBatches.medicineId, id)),
-        this.db
-          .select({ cnt: count() })
-          .from(pbfInvoiceItems)
-          .where(eq(pbfInvoiceItems.medicineId, id)),
-        this.db
-          .select({ cnt: count() })
-          .from(stockCards)
-          .where(eq(stockCards.medicineId, id)),
-        this.db
-          .select({ cnt: count() })
-          .from(saleItems)
-          .where(eq(saleItems.medicineId, id)),
-        this.db
-          .select({ cnt: count() })
-          .from(purchaseOrderItems)
-          .where(eq(purchaseOrderItems.medicineId, id)),
-      ]);
+      const totalReferences =
+        Number(batchCount?.cnt ?? 0) +
+        Number(invoiceItemCount?.cnt ?? 0) +
+        Number(stockCardCount?.cnt ?? 0) +
+        Number(saleItemCount?.cnt ?? 0) +
+        Number(poItemCount?.cnt ?? 0) +
+        Number(supplierProductCount?.cnt ?? 0);
 
-    const totalReferences =
-      Number(batchCount?.cnt ?? 0) +
-      Number(invoiceItemCount?.cnt ?? 0) +
-      Number(stockCardCount?.cnt ?? 0) +
-      Number(saleItemCount?.cnt ?? 0) +
-      Number(poItemCount?.cnt ?? 0);
+      if (totalReferences > 0) {
+        await tx
+          .update(medicines)
+          .set({
+            isActive: false,
+            updatedAt: new Date(),
+          })
+          .where(eq(medicines.id, id));
 
-    if (totalReferences > 0) {
-      await this.db
-        .update(medicines)
-        .set({
+        return {
+          id,
+          deleted: true,
+          mode: 'SOFT_DEACTIVATE' as const,
           isActive: false,
-          updatedAt: new Date(),
-        })
-        .where(eq(medicines.id, id));
+        };
+      }
+
+      await tx.delete(medicines).where(eq(medicines.id, id));
 
       return {
         id,
         deleted: true,
-        mode: 'SOFT_DEACTIVATE',
+        mode: 'HARD_DELETE' as const,
         isActive: false,
       };
-    }
-
-    await this.db.delete(medicines).where(eq(medicines.id, id));
-
-    return {
-      id,
-      deleted: true,
-      mode: 'HARD_DELETE',
-      isActive: false,
-    };
+    });
   }
 
   async uploadImage(
