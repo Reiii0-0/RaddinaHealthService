@@ -5,9 +5,9 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   marketplaceOfferImportRows,
@@ -15,6 +15,8 @@ import {
   medicines,
   medicineUomConversions,
   supplierProducts,
+  supplierOfferPublications,
+  supplierOfferVersions,
   suppliers,
   type MarketplaceOfferImportLineRow,
   type SupplierProductRow,
@@ -26,6 +28,12 @@ import type {
   MarketplaceOfferImportPreviewDto,
   MarketplaceOfferImportRowDto,
   MarketplaceOfferImportRowStatus,
+  MarketplaceOffersResponseDto,
+  MarketplacePublicationReviewDto,
+  PublishMarketplaceOfferImportRequestDto,
+  PublishMarketplaceOfferImportResponseDto,
+  ValidateMarketplaceSelectionRequestDto,
+  ValidateMarketplaceSelectionResponseDto,
 } from '@shared/api-contracts';
 import { OfferCsvFileError, parseOfferCsv } from './offer-csv-parser';
 import {
@@ -39,9 +47,29 @@ import {
   type ProjectedImportRow,
 } from './offer-import-mapping';
 
-type ImportReader = Pick<DrizzleDB, 'select'>;
+import {
+  enforcePublicationPartition,
+  makePublicationReview,
+  makeVersionSnapshot,
+  publicationRequestHash,
+  type ReviewSource,
+} from './offer-publication';
+import {
+  describeOffer,
+  validateOfferSelection,
+  type OfferContext,
+  type OfferSupplier,
+  type OfferVersion,
+} from './offer-versions';
+
+type ImportReader = Pick<DrizzleDB, 'select' | 'selectDistinctOn'>;
 type ParsedFields = Pick<MarketplaceOfferImportRowDto, 'rawCells' | 'values' | 'issues'>;
-type ProjectedRow = ProjectedImportRow & { id: string };
+type ProjectedRow = ProjectedImportRow & { id: string; publishedOfferVersionId: string | null };
+const READ_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
+function skuLockKey(supplierId: string, sku: string): string {
+  return JSON.stringify(['marketplace-supplier-product', supplierId, sku]);
+}
 
 export interface OfferImportResult {
   import: MarketplaceOfferImportDto;
@@ -161,7 +189,7 @@ export class MarketplaceService {
         matchedRows: matched.length,
         rows: matched.slice(offset, offset + limit),
       };
-    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    }, READ_SNAPSHOT);
   }
 
   async confirmOfferImportMapping(
@@ -200,7 +228,7 @@ export class MarketplaceService {
       }
 
       // A new SKU has no product row to lock until its first insert.
-      const lockKey = JSON.stringify(['marketplace-supplier-product', supplier.id, values.supplierSku]);
+      const lockKey = skuLockKey(supplier.id, values.supplierSku);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
       const [active] = await tx.select().from(supplierProducts).where(and(
         eq(supplierProducts.supplierId, supplier.id),
@@ -321,6 +349,203 @@ export class MarketplaceService {
     });
   }
 
+  getPublicationReview(importId: string): Promise<MarketplacePublicationReviewDto> {
+    return this.db.transaction(async (tx) => {
+      const { offerImport, supplier } = await this.findImport(tx, importId);
+      const { review } = await this.buildPublicationReview(tx, offerImport.id, supplier);
+      return review;
+    }, READ_SNAPSHOT);
+  }
+
+  publishOfferImport(
+    importId: string,
+    userId: string,
+    idempotencyKey: string,
+    request: PublishMarketplaceOfferImportRequestDto,
+  ): Promise<{ reused: boolean; result: PublishMarketplaceOfferImportResponseDto }> {
+    const requestHash = publicationRequestHash(request);
+    return this.db.transaction(async (tx) => {
+      const importLock = JSON.stringify(['marketplace-publication', importId]);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${importLock}, 0))`);
+      const [previous] = await tx.select({
+        requestHash: supplierOfferPublications.requestHash,
+        result: supplierOfferPublications.result,
+      }).from(supplierOfferPublications).where(and(
+        eq(supplierOfferPublications.importId, importId),
+        eq(supplierOfferPublications.idempotencyKey, idempotencyKey),
+      ));
+
+      if (previous) {
+        if (previous.requestHash !== requestHash) {
+          throw new ConflictException({
+            errorCode: 'IDEMPOTENCY_KEY_CONFLICT',
+            message: 'Publikasi gagal karena kunci ini sudah dipakai untuk pilihan baris lain. Buka review terbaru dan gunakan kunci baru untuk konfirmasi baru.',
+          });
+        }
+        return { reused: true, result: previous.result };
+      }
+
+      const { offerImport, supplier } = await this.findImport(tx, importId, true);
+      const stored = await this.readStoredRows(tx, offerImport.id);
+      const lockKeys = [...new Set(stored.flatMap(({ values }) =>
+        values ? [skuLockKey(supplier.id, values.supplierSku)] : [],
+      ))].sort();
+      if (lockKeys.length > 0) {
+        await tx.execute(sql`
+          select pg_advisory_xact_lock(hashtextextended(sku_key, 0))
+          from jsonb_array_elements_text(${JSON.stringify(lockKeys)}::jsonb)
+            with ordinality as sku_keys(sku_key, position)
+          order by position
+        `);
+      }
+
+      const { review, sources } = await this.buildPublicationReview(tx, offerImport.id, supplier, true);
+      if (review.reviewToken !== request.reviewToken) {
+        throw new ConflictException({
+          errorCode: 'PUBLICATION_REVIEW_STALE',
+          message: 'Publikasi dibatalkan karena penawaran atau padanan berubah setelah review dibuka. Muat ulang review dan konfirmasi pilihan terbaru.',
+        });
+      }
+      enforcePublicationPartition(request, review.rows);
+
+      const publicationId = randomUUID();
+      const publishedAt = new Date();
+      const rowsToPublish = new Set(request.publishRowIds);
+      const versionIds = new Map(request.publishRowIds.map((rowId) => [rowId, randomUUID()]));
+      const result: PublishMarketplaceOfferImportResponseDto = {
+        publicationId,
+        importId: offerImport.id,
+        publishedAt: publishedAt.toISOString(),
+        published: review.rows.filter((row) => rowsToPublish.has(row.rowId)).map((row) => ({
+          rowId: row.rowId,
+          offerVersionId: versionIds.get(row.rowId)!,
+          effectAtPublication: row.decision === 'HISTORY_ONLY' ? 'HISTORY_ONLY' : 'CURRENT',
+        })),
+        excludedRowIds: [...request.excludeRowIds],
+      };
+
+      await tx.insert(supplierOfferPublications).values({
+        id: publicationId,
+        importId: offerImport.id,
+        idempotencyKey,
+        requestHash,
+        publishedByUserId: userId,
+        publishedAt,
+        result,
+      });
+      const versions = sources.filter((row) => rowsToPublish.has(row.id)).map((row) =>
+        makeVersionSnapshot(versionIds.get(row.id)!, publicationId, offerImport.id, supplier.id, row),
+      );
+      for (let offset = 0; offset < versions.length; offset += 500) {
+        await tx.insert(supplierOfferVersions).values(versions.slice(offset, offset + 500));
+      }
+      return { reused: false, result };
+    }, { isolationLevel: 'read committed' });
+  }
+
+  listOffers(medicineId: string): Promise<MarketplaceOffersResponseDto> {
+    return this.db.transaction(async (tx) => {
+      const catalog = await this.loadCatalog(tx, [medicineId], false);
+      const medicine = catalog.get(medicineId);
+      if (!medicine) {
+        throw new NotFoundException({
+          errorCode: 'NOT_FOUND',
+          message: 'Penawaran tidak dapat dimuat karena obat tidak ditemukan. Pilih obat yang tersedia di Katalog Obat.',
+        });
+      }
+
+      const identities = tx.selectDistinct({ id: supplierOfferVersions.supplierProductId })
+        .from(supplierOfferVersions).where(eq(supplierOfferVersions.medicineId, medicineId));
+      const latest = await tx.selectDistinctOn([supplierOfferVersions.supplierProductId])
+        .from(supplierOfferVersions).where(inArray(supplierOfferVersions.supplierProductId, identities))
+        .orderBy(...latestOfferOrder());
+      const versions = latest.filter((version) => version.medicineId === medicineId);
+      const context = await this.loadOfferContext(tx, versions, catalog);
+      const asOf = new Date();
+      return {
+        medicineId,
+        baseUnit: medicine.baseUnit,
+        asOf: asOf.toISOString(),
+        offers: versions.map((version) => describeOffer(version, context, asOf))
+          .sort((left, right) =>
+            left.supplierName.localeCompare(right.supplierName, 'id') ||
+            left.supplierSku.localeCompare(right.supplierSku, 'id'),
+          ),
+      };
+    }, READ_SNAPSHOT);
+  }
+
+  validateSelection(request: ValidateMarketplaceSelectionRequestDto): Promise<ValidateMarketplaceSelectionResponseDto> {
+    return this.db.transaction(async (tx) => {
+      const versions = request.selections.length > 0
+        ? await tx.select().from(supplierOfferVersions).where(inArray(
+          supplierOfferVersions.id,
+          [...new Set(request.selections.map((selection) => selection.offerVersionId))],
+        ))
+        : [];
+      const latest = await this.loadLatestVersions(tx, versions.map((version) => version.supplierProductId));
+      const medicineIds = new Set([
+        ...request.requirements.map((requirement) => requirement.medicineId),
+        ...versions.map((version) => version.medicineId),
+      ]);
+      const catalog = await this.loadCatalog(tx, [...medicineIds], false);
+      const context = await this.loadOfferContext(tx, versions, catalog);
+      return validateOfferSelection(
+        request,
+        new Map(versions.map((version) => [version.id, version])),
+        latest,
+        context,
+        new Date(),
+      );
+    }, READ_SNAPSHOT);
+  }
+
+  private async loadOfferContext(
+    tx: ImportReader,
+    versions: readonly OfferVersion[],
+    catalog: ReadonlyMap<string, MappingCatalogMedicine>,
+  ): Promise<OfferContext> {
+    if (versions.length === 0) return { catalog, products: new Map(), suppliers: new Map() };
+    const productIds = [...new Set(versions.map((version) => version.supplierProductId))];
+    const supplierIds = [...new Set(versions.map((version) => version.supplierId))];
+    const products = await tx.select().from(supplierProducts).where(inArray(supplierProducts.id, productIds));
+    const currentSuppliers = await tx.select({
+      id: suppliers.id, name: suppliers.name, isActive: suppliers.isActive,
+    }).from(suppliers).where(inArray(suppliers.id, supplierIds));
+    return {
+      catalog,
+      products: new Map(products.map((product) => [product.id, product])),
+      suppliers: new Map(currentSuppliers.map((supplier) => [supplier.id, supplier])),
+    };
+  }
+
+  private async loadLatestVersions(tx: ImportReader, productIds: string[]): Promise<Map<string, OfferVersion>> {
+    if (productIds.length === 0) return new Map();
+    const versions = await tx.selectDistinctOn([supplierOfferVersions.supplierProductId])
+      .from(supplierOfferVersions)
+      .where(inArray(supplierOfferVersions.supplierProductId, [...new Set(productIds)]))
+      .orderBy(...latestOfferOrder());
+    return new Map(versions.map((version) => [version.supplierProductId, version]));
+  }
+
+  private async buildPublicationReview(
+    tx: ImportReader,
+    importId: string,
+    supplier: OfferSupplier,
+    lock = false,
+  ): Promise<{ review: MarketplacePublicationReviewDto; sources: ReviewSource[] }> {
+    const { sources, productIds } = await this.projectPublicationRows(tx, importId, supplier.id, lock);
+    const latest = await this.loadLatestVersions(tx, productIds);
+    const [latestPublication] = await tx.select({ result: supplierOfferPublications.result })
+      .from(supplierOfferVersions)
+      .innerJoin(supplierOfferPublications, eq(supplierOfferPublications.id, supplierOfferVersions.publicationId))
+      .where(eq(supplierOfferVersions.importId, importId))
+      .orderBy(desc(supplierOfferVersions.publicationOrder))
+      .limit(1);
+    const review = makePublicationReview(importId, supplier, sources, latest, latestPublication?.result ?? null);
+    return { review, sources };
+  }
+
   private async findImport(tx: ImportReader, importId: string, lockSupplier = false) {
     const query = tx
       .select({
@@ -351,21 +576,42 @@ export class MarketplaceService {
     supplierId: string,
     lockContext = false,
   ): Promise<ProjectedRow[]> {
-    const stored = await tx.select().from(marketplaceOfferImportRows)
+    const { sources } = await this.projectPublicationRows(tx, importId, supplierId, lockContext);
+    return sources.map(({ mappingSnapshot, supplierProductId, ...row }) => row);
+  }
+
+  private async readStoredRows(tx: ImportReader, importId: string) {
+    const rows = await tx.select().from(marketplaceOfferImportRows)
       .where(eq(marketplaceOfferImportRows.importId, importId))
       .orderBy(asc(marketplaceOfferImportRows.sourceLine));
-    const rows = stored.map((row) => ({
+    return rows.map((row) => ({
       id: row.id,
       sourceLine: row.sourceLine,
       mappingSnapshot: row.mappingSnapshot,
       ...readCsvFacts(row),
     }));
-    const { products, catalog } = await this.loadMappingContext(tx, supplierId, rows, lockContext);
-    return rows.map(({ id, mappingSnapshot, ...row }) => {
+  }
+
+  private async projectPublicationRows(tx: ImportReader, importId: string, supplierId: string, lock: boolean) {
+    const rows = await this.readStoredRows(tx, importId);
+    const { products, catalog } = await this.loadMappingContext(tx, supplierId, rows, lock);
+    const published = await tx.select({
+      id: supplierOfferVersions.id,
+      importRowId: supplierOfferVersions.importRowId,
+    }).from(supplierOfferVersions).where(eq(supplierOfferVersions.importId, importId));
+    const publishedIds = new Map(published.map((version) => [version.importRowId, version.id]));
+    const sources: ReviewSource[] = rows.map(({ id, mappingSnapshot, ...row }) => {
       const product = row.values ? products.get(row.values.supplierSku) : undefined;
       const medicine = product ? catalog.get(product.medicineId) : undefined;
-      return { id, ...projectImportRow(row, mappingSnapshot, product, medicine) };
+      return {
+        id,
+        ...projectImportRow(row, mappingSnapshot, product, medicine),
+        mappingSnapshot,
+        supplierProductId: product?.id ?? null,
+        publishedOfferVersionId: publishedIds.get(id) ?? null,
+      };
     });
+    return { sources, productIds: [...products.values()].map((product) => product.id) };
   }
 
   private async loadMappingContext(
@@ -428,6 +674,14 @@ export class MarketplaceService {
     }
     return catalog;
   }
+}
+
+function latestOfferOrder() {
+  return [
+    asc(supplierOfferVersions.supplierProductId),
+    desc(supplierOfferVersions.observedAt),
+    desc(supplierOfferVersions.publicationOrder),
+  ];
 }
 
 function readCsvFacts(row: MarketplaceOfferImportLineRow): ParsedFields {

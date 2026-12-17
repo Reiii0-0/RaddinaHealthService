@@ -24,17 +24,23 @@ import {
   type MarketplaceOfferImportDto,
   type MarketplaceOfferImportPreviewDto,
   type MarketplaceOfferImportRowStatus,
+  type MarketplaceOffersResponseDto,
+  type MarketplacePublicationReviewDto,
   type PaginatedResponse,
   type ParetoClass,
   type ParetoItemAnalyticsDto,
   type PaymentStatus,
   type PreviewFefoRequestDto,
   type PurchaseOrderStatus,
+  type PublishMarketplaceOfferImportRequestDto,
+  type PublishMarketplaceOfferImportResponseDto,
   type RegisterRequestDto,
   type StockCardEntryDto,
   type StockMovementType,
   type SupplierDto,
   type UpdateUserRoleSipaRequestDto,
+  type ValidateMarketplaceSelectionRequestDto,
+  type ValidateMarketplaceSelectionResponseDto,
 } from '@shared/api-contracts';
 import { isWorstCaseMode } from './worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
@@ -581,13 +587,14 @@ export interface MedicineFilterParams {
 }
 
 export const medicinesApi = {
-  list: async (params?: MedicineFilterParams): Promise<PaginatedResponse<MedicineSummaryDto>> => {
+  list: async (params?: MedicineFilterParams, signal?: AbortSignal): Promise<PaginatedResponse<MedicineSummaryDto>> => {
     const res = await apiClient.get<
       PaginatedResponse<MedicineSummaryDto> | MedicineSummaryDto[]
-    >(API_ROUTES.MEDICINES.LIST, params as Record<string, string | number | undefined>);
+    >(API_ROUTES.MEDICINES.LIST, params as Record<string, string | number | undefined>, { signal });
     return normalizePaginated(res, params?.page ?? 1, params?.limit ?? 20);
   },
-  detail: (id: string) => apiClient.get<MedicineSummaryDto>(API_ROUTES.MEDICINES.DETAIL(id)),
+  detail: (id: string, signal?: AbortSignal) =>
+    apiClient.get<MedicineSummaryDto>(API_ROUTES.MEDICINES.DETAIL(id), undefined, { signal }),
   create: (dto: CreateMedicineRequestDto) =>
     apiClient.post<MedicineSummaryDto>(API_ROUTES.MEDICINES.CREATE, dto),
   update: (id: string, dto: Partial<CreateMedicineRequestDto>) =>
@@ -727,6 +734,33 @@ export const marketplaceApi = {
   ) =>
     apiClient.put<ConfirmMarketplaceOfferImportMappingResponseDto>(
       API_ROUTES.MARKETPLACE.OFFER_IMPORT_ROW_MAPPING(importId, rowId),
+      dto,
+    ),
+  publicationReview: (importId: string, signal?: AbortSignal) =>
+    apiClient.get<MarketplacePublicationReviewDto>(
+      API_ROUTES.MARKETPLACE.OFFER_IMPORT_PUBLICATION_REVIEW(importId),
+      undefined,
+      { signal },
+    ),
+  publishOfferImport: (
+    importId: string,
+    dto: PublishMarketplaceOfferImportRequestDto,
+    idempotencyKey: string,
+  ) =>
+    apiClient.post<PublishMarketplaceOfferImportResponseDto>(
+      API_ROUTES.MARKETPLACE.PUBLISH_OFFER_IMPORT(importId),
+      dto,
+      { headers: { 'Idempotency-Key': idempotencyKey } },
+    ),
+  listOffers: (medicineId: string, signal?: AbortSignal) =>
+    apiClient.get<MarketplaceOffersResponseDto>(
+      API_ROUTES.MARKETPLACE.OFFERS,
+      { medicineId },
+      { signal },
+    ),
+  validateSelection: (dto: ValidateMarketplaceSelectionRequestDto) =>
+    apiClient.post<ValidateMarketplaceSelectionResponseDto>(
+      API_ROUTES.MARKETPLACE.VALIDATE_SELECTION,
       dto,
     ),
 };

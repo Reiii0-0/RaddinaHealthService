@@ -3,6 +3,8 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
+  HttpCode,
   Param,
   Post,
   Put,
@@ -23,8 +25,11 @@ import {
   API_ROUTES,
   type ConfirmMarketplaceOfferImportMappingRequestDto,
   type MarketplaceOfferImportRowStatus,
+  type PublishMarketplaceOfferImportRequestDto,
+  type ValidateMarketplaceSelectionRequestDto,
 } from '@shared/api-contracts';
 import { MarketplaceService } from './marketplace.service';
+import { MAX_OFFER_CSV_ROWS } from './offer-csv-parser';
 import { OfferImportUploadInterceptor } from './offer-import-upload.interceptor';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -118,6 +123,28 @@ export class MarketplaceController {
     return this.marketplaceService.getOfferImportPreview(importId, page, limit, status);
   }
 
+  @Get(':id/publication-review')
+  getPublicationReview(@Param('id') importId: string) {
+    return this.marketplaceService.getPublicationReview(importUuid(importId));
+  }
+
+  @Post(':id/publish')
+  async publishImport(
+    @Param('id') importId: string,
+    @CurrentUser() user: JwtUserPayload,
+    @Headers('idempotency-key') rawKey: unknown,
+    @Body() body: unknown,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (typeof rawKey !== 'string' || !/^[!-+\--~]{1,128}$/u.test(rawKey)) {
+      throw badRequest('Publikasi belum diproses karena Idempotency-Key harus berisi 1 sampai 128 karakter cetak tanpa spasi atau koma. Buka review dan coba lagi.');
+    }
+    const { result, reused } = await this.marketplaceService.publishOfferImport(
+      importUuid(importId), user.id, rawKey, parsePublishRequest(body),
+    );
+    response.status(reused ? 200 : 201).json(result);
+  }
+
   @Put(':importId/rows/:rowId/mapping')
   confirmMapping(
     @Param('importId') importId: string,
@@ -133,6 +160,99 @@ export class MarketplaceController {
     }
     return this.marketplaceService.confirmOfferImportMapping(importId, rowId, user.id, parseMappingRequest(body));
   }
+}
+
+@Controller()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('OWNER', 'PHARMACIST')
+export class MarketplaceOffersController {
+  constructor(private readonly marketplaceService: MarketplaceService) {}
+
+  @Get(API_ROUTES.MARKETPLACE.OFFERS)
+  listOffers(@Query('medicineId') medicineId: unknown) {
+    if (!isUuid(medicineId)) {
+      throw badRequest('Penawaran tidak dapat dimuat karena ID obat bukan UUID. Pilih kembali obat dari Katalog Obat.');
+    }
+    return this.marketplaceService.listOffers(medicineId.toLowerCase());
+  }
+
+  @Post(API_ROUTES.MARKETPLACE.VALIDATE_SELECTION)
+  @HttpCode(200)
+  validateSelection(@Body() body: unknown) {
+    return this.marketplaceService.validateSelection(parseSelectionRequest(body));
+  }
+}
+
+function badRequest(message: string): BadRequestException {
+  return new BadRequestException({ errorCode: 'BAD_REQUEST', message });
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value);
+}
+
+function importUuid(value: string): string {
+  if (!isUuid(value)) {
+    throw badRequest('Publikasi gagal dibuka karena ID impor bukan UUID. Pilih kembali impor yang tersimpan.');
+  }
+  return value.toLowerCase();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isBoundedList(value: unknown): value is unknown[] {
+  return Array.isArray(value) && value.length <= MAX_OFFER_CSV_ROWS;
+}
+
+function parsePublishRequest(body: unknown): PublishMarketplaceOfferImportRequestDto {
+  if (!isRecord(body) || Object.keys(body).length !== 3) {
+    throw badRequest('Publikasi belum diproses karena review dan dua daftar baris wajib disertakan. Buka ulang review dan konfirmasi pilihan.');
+  }
+  const { reviewToken, publishRowIds, excludeRowIds } = body;
+  if (typeof reviewToken !== 'string' || !/^[!-~]{1,128}$/u.test(reviewToken)) {
+    throw badRequest('Publikasi belum diproses karena token review tidak sesuai. Muat ulang review dan konfirmasi kembali.');
+  }
+  if (!isBoundedList(publishRowIds) || !publishRowIds.every(isUuid)
+    || !isBoundedList(excludeRowIds) || !excludeRowIds.every(isUuid)) {
+    throw badRequest('Daftar publikasi belum dapat dibaca. Setiap daftar menerima paling banyak 2.000 ID baris berbentuk UUID. Buka ulang review dan pilih kembali baris.');
+  }
+  return {
+    reviewToken,
+    publishRowIds: publishRowIds.map((id) => id.toLowerCase()),
+    excludeRowIds: excludeRowIds.map((id) => id.toLowerCase()),
+  };
+}
+
+function parseSelectionRequest(body: unknown): ValidateMarketplaceSelectionRequestDto {
+  if (!isRecord(body) || Object.keys(body).length !== 3) {
+    throw badRequest('Validasi gagal karena asal kebutuhan, daftar kebutuhan, dan pilihan wajib disertakan. Isi kebutuhan dan periksa kembali pilihan.');
+  }
+  const { origin, requirements, selections } = body;
+  if (origin !== 'DEFEKTA' && origin !== 'MARKETPLACE') {
+    throw badRequest('Asal kebutuhan harus DEFEKTA atau MARKETPLACE. Buka pilihan dari salah satu halaman tersebut.');
+  }
+  if (!isBoundedList(requirements) || requirements.length === 0 || !isBoundedList(selections)) {
+    throw badRequest('Daftar kebutuhan harus berisi 1 sampai 2.000 baris dan pilihan dibatasi hingga 2.000 baris. Perbarui isi kedua daftar.');
+  }
+  return {
+    origin,
+    requirements: requirements.map((item) => {
+      if (!isRecord(item) || Object.keys(item).length !== 2 || !isUuid(item.medicineId)
+        || typeof item.requestedBaseQty !== 'number' || !Number.isFinite(item.requestedBaseQty)) {
+        throw badRequest('Baris kebutuhan tidak lengkap. Pilih obat dari katalog dan masukkan jumlah kebutuhan dalam satuan dasar.');
+      }
+      return { medicineId: item.medicineId.toLowerCase(), requestedBaseQty: item.requestedBaseQty };
+    }),
+    selections: selections.map((item) => {
+      if (!isRecord(item) || Object.keys(item).length !== 2 || !isUuid(item.offerVersionId)
+        || typeof item.quantityPacks !== 'number' || !Number.isFinite(item.quantityPacks)) {
+        throw badRequest('Baris pilihan tidak lengkap. Pilih versi penawaran yang tersedia dan masukkan jumlah kemasan.');
+      }
+      return { offerVersionId: item.offerVersionId.toLowerCase(), quantityPacks: item.quantityPacks };
+    }),
+  };
 }
 
 function parseMappingRequest(body: unknown): ConfirmMarketplaceOfferImportMappingRequestDto {

@@ -18,6 +18,8 @@ import {
   stockCards,
   suppliers,
   supplierProducts,
+  supplierOfferPublications,
+  supplierOfferVersions,
   users,
 } from './schema';
 
@@ -47,6 +49,8 @@ export async function seedDatabase(): Promise<void> {
     // Bersihkan tabel dari child ke parent agar eksekusi ulang selalu idempoten dan deterministik
     await tx.delete(purchaseOrderItems);
     await tx.delete(purchaseOrders);
+    await tx.delete(supplierOfferVersions);
+    await tx.delete(supplierOfferPublications);
     await tx.delete(marketplaceOfferImportRows);
     await tx.delete(marketplaceOfferImports);
     await tx.delete(supplierProducts);

@@ -6,6 +6,7 @@ import {
   text,
   integer,
   bigint,
+  bigserial,
   numeric,
   boolean,
   date,
@@ -320,6 +321,127 @@ export const marketplaceOfferImportRows = pgTable(
     ),
     index('idx_marketplace_offer_import_row_status').on(table.importId, table.status),
     check('chk_marketplace_offer_import_row_line', sql`${table.sourceLine} > 1`),
+  ],
+);
+
+export interface MarketplaceOfferPublicationResult {
+  publicationId: string;
+  importId: string;
+  publishedAt: string;
+  published: Array<{
+    rowId: string;
+    offerVersionId: string;
+    effectAtPublication: 'CURRENT' | 'HISTORY_ONLY';
+  }>;
+  excludedRowIds: string[];
+}
+
+export const supplierOfferPublications = pgTable(
+  'supplier_offer_publications',
+  {
+    id: uuid('id').primaryKey(),
+    importId: uuid('import_id')
+      .notNull()
+      .references(() => marketplaceOfferImports.id, { onDelete: 'restrict' }),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
+    requestHash: varchar('request_hash', { length: 64 }).notNull(),
+    publishedByUserId: uuid('published_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    result: jsonb('result').$type<MarketplaceOfferPublicationResult>().notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_supplier_offer_publication_import_key').on(
+      table.importId,
+      table.idempotencyKey,
+    ),
+    index('idx_supplier_offer_publications_import_published').on(
+      table.importId,
+      table.publishedAt,
+    ),
+    check('chk_supplier_offer_publication_key_nonempty', sql`length(trim(${table.idempotencyKey})) > 0`),
+  ],
+);
+
+export const supplierOfferVersions = pgTable(
+  'supplier_offer_versions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    publicationId: uuid('publication_id')
+      .notNull()
+      .references(() => supplierOfferPublications.id, { onDelete: 'restrict' }),
+    importId: uuid('import_id')
+      .notNull()
+      .references(() => marketplaceOfferImports.id, { onDelete: 'restrict' }),
+    importRowId: uuid('import_row_id')
+      .notNull()
+      .references(() => marketplaceOfferImportRows.id, { onDelete: 'restrict' }),
+    publicationOrder: bigserial('publication_order', { mode: 'number' }).notNull(),
+    supplierId: uuid('supplier_id')
+      .notNull()
+      .references(() => suppliers.id, { onDelete: 'restrict' }),
+    supplierProductId: uuid('supplier_product_id')
+      .notNull()
+      .references(() => supplierProducts.id, { onDelete: 'restrict' }),
+    supplierSku: varchar('supplier_sku', { length: 64 }).notNull(),
+    productName: varchar('product_name', { length: 255 }).notNull(),
+    medicineId: uuid('medicine_id')
+      .notNull()
+      .references(() => medicines.id, { onDelete: 'restrict' }),
+    medicineSku: varchar('medicine_sku', { length: 64 }).notNull(),
+    medicineName: varchar('medicine_name', { length: 255 }).notNull(),
+    packageLabel: varchar('package_label', { length: 32 }).notNull(),
+    unitsPerPack: integer('units_per_pack').notNull(),
+    pricePerPack: integer('price_per_pack').notNull(),
+    minOrderPacks: integer('min_order_packs').notNull(),
+    availablePacks: integer('available_packs'),
+    observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+    validUntil: timestamp('valid_until', { withTimezone: true }).notNull(),
+    estimatedDeliveryDays: integer('estimated_delivery_days'),
+    catalogUnitName: varchar('catalog_unit_name', { length: 32 }).notNull(),
+    baseUnit: varchar('base_unit', { length: 32 }).notNull(),
+    multiplierToBase: integer('multiplier_to_base').notNull(),
+    mappingRevision: integer('mapping_revision').notNull(),
+    mappingConfirmedByUserId: uuid('mapping_confirmed_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    mappingConfirmedAt: timestamp('mapping_confirmed_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_supplier_offer_version_import_row').on(table.importRowId),
+    uniqueIndex('uq_supplier_offer_version_publication_order').on(table.publicationOrder),
+    index('idx_supplier_offer_versions_product_latest').on(
+      table.supplierProductId,
+      table.observedAt.desc(),
+      table.publicationOrder.desc(),
+    ),
+    index('idx_supplier_offer_versions_medicine_product').on(
+      table.medicineId,
+      table.supplierProductId,
+    ),
+    check('chk_supplier_offer_version_units_positive', sql`${table.unitsPerPack} > 0`),
+    check('chk_supplier_offer_version_price_nonneg', sql`${table.pricePerPack} >= 0`),
+    check('chk_supplier_offer_version_min_order_positive', sql`${table.minOrderPacks} > 0`),
+    check('chk_supplier_offer_version_available_nonneg', sql`${table.availablePacks} IS NULL OR ${table.availablePacks} >= 0`),
+    check('chk_supplier_offer_version_validity', sql`${table.validUntil} > ${table.observedAt}`),
+    check('chk_supplier_offer_version_delivery_nonneg', sql`${table.estimatedDeliveryDays} IS NULL OR ${table.estimatedDeliveryDays} >= 0`),
+    check('chk_supplier_offer_version_mapping_positive', sql`${table.multiplierToBase} > 0 AND ${table.mappingRevision} > 0`),
+    check('chk_supplier_offer_version_text_nonempty', sql`
+      length(trim(${table.supplierSku})) > 0 AND
+      length(trim(${table.productName})) > 0 AND
+      length(trim(${table.packageLabel})) > 0 AND
+      length(trim(${table.medicineSku})) > 0 AND
+      length(trim(${table.medicineName})) > 0 AND
+      length(trim(${table.catalogUnitName})) > 0 AND
+      length(trim(${table.baseUnit})) > 0
+    `),
   ],
 );
 

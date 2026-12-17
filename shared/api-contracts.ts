@@ -138,8 +138,14 @@ export const API_ROUTES = {
   MARKETPLACE: {
     OFFER_IMPORTS: '/api/v1/marketplace/offer-imports',
     OFFER_IMPORT_PREVIEW: (id: string) => `/api/v1/marketplace/offer-imports/${id}`,
+    OFFER_IMPORT_PUBLICATION_REVIEW: (id: string) =>
+      `/api/v1/marketplace/offer-imports/${id}/publication-review`,
+    PUBLISH_OFFER_IMPORT: (id: string) =>
+      `/api/v1/marketplace/offer-imports/${id}/publish`,
     OFFER_IMPORT_ROW_MAPPING: (importId: string, rowId: string) =>
       `/api/v1/marketplace/offer-imports/${importId}/rows/${rowId}/mapping`,
+    OFFERS: '/api/v1/marketplace/offers',
+    VALIDATE_SELECTION: '/api/v1/marketplace/selections/validate',
   },
   INVENTORY: {
     BATCHES: '/api/v1/inventory/batches',
@@ -366,6 +372,7 @@ export interface MarketplaceOfferImportDto {
 export interface MarketplaceOfferImportRowDto {
   id: string;
   sourceLine: number;
+  publishedOfferVersionId: string | null;
   status: MarketplaceOfferImportRowStatus;
   mappingRevision: number | null;
   mappingReviewReason: MarketplaceOfferMappingReviewReason | null;
@@ -397,6 +404,186 @@ export interface MarketplaceOfferImportPreviewDto extends MarketplaceOfferImport
   limit: number;
   matchedRows: number;
   rows: MarketplaceOfferImportRowDto[];
+}
+
+export type MarketplacePublicationDecision =
+  | 'NEW'
+  | 'UPDATE'
+  | 'HISTORY_ONLY'
+  | 'UNCHANGED'
+  | 'BLOCKED'
+  | 'ALREADY_PUBLISHED';
+
+export type MarketplacePublicationBlockReason =
+  | 'INVALID_CSV_ROW'
+  | 'MAPPING_REQUIRED'
+  | 'MAPPING_REVIEW_REQUIRED'
+  | 'SUPPLIER_INACTIVE';
+
+export interface MarketplacePublicationOfferFactsDto {
+  pricePerPack: number;
+  packageLabel: string;
+  unitsPerPack: number;
+  observedAt: string;
+  validUntil: string;
+}
+
+export interface MarketplacePublicationCurrentOfferDto extends MarketplacePublicationOfferFactsDto {
+  offerVersionId: string;
+}
+
+export interface MarketplacePublicationReviewRowDto {
+  rowId: string;
+  sourceLine: number;
+  supplierSku: string | null;
+  decision: MarketplacePublicationDecision;
+  mappingRevision: number | null;
+  publishedOfferVersionId: string | null;
+  currentOffer: MarketplacePublicationCurrentOfferDto | null;
+  proposedOffer: MarketplacePublicationOfferFactsDto | null;
+  reason: MarketplacePublicationBlockReason | null;
+}
+
+export interface MarketplacePublicationReviewDto {
+  importId: string;
+  reviewToken: string;
+  latestPublication: PublishMarketplaceOfferImportResponseDto | null;
+  summary: {
+    publishableRows: number;
+    excludeRequiredRows: number;
+    alreadyPublishedRows: number;
+  };
+  rows: MarketplacePublicationReviewRowDto[];
+}
+
+export interface PublishMarketplaceOfferImportRequestDto {
+  reviewToken: string;
+  publishRowIds: string[];
+  excludeRowIds: string[];
+}
+
+export interface PublishMarketplaceOfferImportResponseDto {
+  publicationId: string;
+  importId: string;
+  publishedAt: string;
+  published: Array<{
+    rowId: string;
+    offerVersionId: string;
+    effectAtPublication: 'CURRENT' | 'HISTORY_ONLY';
+  }>;
+  excludedRowIds: string[];
+}
+
+export type MarketplaceOfferAvailability =
+  | 'REPORTED_AVAILABLE'
+  | 'REPORTED_ZERO'
+  | 'UNREPORTED';
+
+export type MarketplaceOfferBlockedReason =
+  | 'OFFER_EXPIRED'
+  | 'SUPPLIER_INACTIVE'
+  | 'MEDICINE_NOT_ACTIVE'
+  | 'MAPPING_CHANGED'
+  | 'OUT_OF_STOCK'
+  | 'MIN_ORDER_EXCEEDS_AVAILABILITY';
+
+export interface MarketplaceOfferDto {
+  offerVersionId: string;
+  supplierId: string;
+  supplierName: string;
+  supplierSku: string;
+  packageLabel: string;
+  unitsPerPack: number;
+  pricePerPack: number;
+  pricePerBaseUnit: string;
+  minOrderPacks: number;
+  availablePacks: number | null;
+  estimatedDeliveryDays: number | null;
+  observedAt: string;
+  validUntil: string;
+  availability: MarketplaceOfferAvailability;
+  selectable: boolean;
+  blockedReason: MarketplaceOfferBlockedReason | null;
+}
+
+export interface MarketplaceOffersResponseDto {
+  medicineId: string;
+  baseUnit: string;
+  asOf: string;
+  offers: MarketplaceOfferDto[];
+}
+
+export interface ValidateMarketplaceSelectionRequestDto {
+  origin: 'DEFEKTA' | 'MARKETPLACE';
+  requirements: Array<{
+    medicineId: string;
+    requestedBaseQty: number;
+  }>;
+  selections: Array<{
+    offerVersionId: string;
+    quantityPacks: number;
+  }>;
+}
+
+export type MarketplaceSelectionValidationIssueCode =
+  | 'OFFER_SUPERSEDED'
+  | 'OFFER_EXPIRED'
+  | 'SUPPLIER_INACTIVE'
+  | 'MEDICINE_NOT_ACTIVE'
+  | 'MAPPING_CHANGED'
+  | 'BELOW_MIN_ORDER'
+  | 'ABOVE_REPORTED_STOCK'
+  | 'OUT_OF_STOCK'
+  | 'OVER_ALLOCATED'
+  | 'OFFER_NOT_FOUND'
+  | 'REQUIREMENT_NOT_FOUND'
+  | 'DUPLICATE_OFFER'
+  | 'DUPLICATE_REQUIREMENT'
+  | 'INVALID_QUANTITY'
+  | 'TOTAL_TOO_LARGE';
+
+export interface MarketplaceSelectionValidationIssueDto {
+  code: MarketplaceSelectionValidationIssueCode;
+  message: string;
+  offerVersionId?: string;
+  currentOfferVersionId?: string | null;
+  medicineId?: string;
+  quantityPacks?: number;
+  minOrderPacks?: number;
+  availablePacks?: number | null;
+  requestedBaseQty?: number;
+  allocatedBaseQty?: number;
+  excessBaseQty?: number;
+}
+
+export interface ValidateMarketplaceSelectionResponseDto {
+  origin: 'DEFEKTA' | 'MARKETPLACE';
+  state: 'PARTIAL' | 'COMPLETE';
+  readyForSpReview: boolean;
+  requirements: Array<{
+    medicineId: string;
+    baseUnit: string;
+    requestedBaseQty: number;
+    allocatedBaseQty: number;
+    remainingBaseQty: number;
+  }>;
+  selections: Array<{
+    offerVersionId: string;
+    supplierId: string;
+    medicineId: string;
+    quantityPacks: number;
+    unitsPerPack: number;
+    allocatedBaseQty: number;
+    pricePerPack: number;
+    subtotal: number;
+  }>;
+  supplierCount: number;
+  subtotal: number;
+  warnings: Array<{
+    code: 'AVAILABILITY_UNCONFIRMED';
+    offerVersionId: string;
+    message: string;
+  }>;
 }
 
 export interface CreateInvoiceItemInputDto {

@@ -12,6 +12,7 @@ import {
   X,
   Package,
   ShoppingCart,
+  Store,
   Users,
   Volume2,
   VolumeX,
@@ -32,6 +33,7 @@ export type AppModuleKey =
   | 'pos'
   | 'medicines'
   | 'invoices'
+  | 'marketplace'
   | 'marketplace-imports'
   | 'stock-cards'
   | 'pareto-defekta'
@@ -70,6 +72,14 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     path: '/invoices',
     aliases: ['/invoices', '/pbf-invoices'],
     icon: FileSpreadsheet,
+    allowedRoles: ['OWNER', 'PHARMACIST'],
+  },
+  {
+    key: 'marketplace',
+    label: 'Marketplace PBF',
+    path: '/marketplace',
+    aliases: [],
+    icon: Store,
     allowedRoles: ['OWNER', 'PHARMACIST'],
   },
   {

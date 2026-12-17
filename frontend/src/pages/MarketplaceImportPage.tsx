@@ -17,11 +17,18 @@ import {
   type MarketplaceOfferImportPreviewDto,
   type MarketplaceOfferImportRowDto,
   type MarketplaceOfferImportRowStatus,
+  type MarketplacePublicationDecision,
+  type MarketplacePublicationOfferFactsDto,
+  type MarketplacePublicationReviewDto,
+  type MarketplacePublicationReviewRowDto,
+  type PublishMarketplaceOfferImportRequestDto,
+  type PublishMarketplaceOfferImportResponseDto,
   type SupplierDto,
 } from '@shared/api-contracts';
 import { ApiError, marketplaceApi, medicinesApi, suppliersApi } from '@/lib/api-client';
 import { formatDateId, formatNumberId, formatRupiah, formatRupiahCost } from '@/lib/formatters';
 import { navigateTo } from '@/components/layout/AppShell';
+import { useWorstCaseMode } from '@/lib/worst-case-fixtures';
 
 const MAX_CSV_BYTES = 1_048_576;
 const RECENT_IMPORTS_KEY = 'rhs.marketplace.offer-imports.v1';
@@ -167,7 +174,7 @@ function mappingReviewText(row: MarketplaceOfferImportRowDto): string {
 }
 
 function rowNeedsMapping(row: MarketplaceOfferImportRowDto): boolean {
-  return row.values !== null &&
+  return !row.publishedOfferVersionId && row.values !== null &&
     (row.status === 'VALID_UNMAPPED' || row.status === 'MAPPING_REVIEW_REQUIRED');
 }
 
@@ -772,6 +779,19 @@ export const MarketplaceImportPage: React.FC = () => {
             )}
           </div>
 
+          {preview && preview.id === selectedImportId && (
+            <PublicationReview
+              key={preview.id}
+              importId={preview.id}
+              onPublished={() => {
+                const query = previewQueryRef.current;
+                if (activeImportIdRef.current === preview.id) {
+                  void loadPreview(preview.id, query.page, query.limit, query.statusFilter);
+                }
+              }}
+            />
+          )}
+
           {previewError && (
             <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-danger bg-danger-soft px-4 py-3 text-sm text-danger-ink">
               <p>{previewError} Periksa ID dan akses akun, lalu pilih impor tersimpan untuk mencoba lagi.</p>
@@ -979,6 +999,10 @@ interface MappingEditorProps {
 }
 
 function RowStatusSummary({ row }: { row: MarketplaceOfferImportRowDto }) {
+  if (row.publishedOfferVersionId) {
+    return <p className="mt-2 max-w-52 break-all whitespace-normal text-xs text-ink-soft">Versi {row.publishedOfferVersionId}</p>;
+  }
+
   if (row.status === 'MAPPING_REVIEW_REQUIRED') {
     return (
       <div className="mt-2 max-w-[32rem] space-y-1 whitespace-normal text-xs leading-relaxed text-warn-ink">
@@ -1225,7 +1249,7 @@ function PreviewRow({ row, isMappingOpen, onOpenMapping, mappingEditor }: Previe
       <tr className="align-top">
         <td className="whitespace-nowrap px-3 py-3">
           <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
-            {statusText(row.status)}
+            {row.publishedOfferVersionId ? 'Sudah terbit' : statusText(row.status)}
           </span>
           <RowStatusSummary row={row} />
           {rowNeedsMapping(row) && (
@@ -1294,7 +1318,7 @@ function CompactPreviewRow({ row, isMappingOpen, onOpenMapping, mappingEditor }:
     <article className="space-y-3 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${statusClass(row.status)}`}>
-          {statusText(row.status)}
+          {row.publishedOfferVersionId ? 'Sudah terbit' : statusText(row.status)}
         </span>
         <span className="text-xs tabular-nums text-ink-muted">Baris {formatNumberId(row.sourceLine)}</span>
       </div>
@@ -1336,6 +1360,309 @@ function CompactPreviewRow({ row, isMappingOpen, onOpenMapping, mappingEditor }:
         </p>
       )}
     </article>
+  );
+}
+
+const publicationDecisionLabels: Record<MarketplacePublicationDecision, string> = {
+  NEW: 'Baru',
+  UPDATE: 'Menjadi harga terkini',
+  HISTORY_ONLY: 'Riwayat saja',
+  UNCHANGED: 'Tidak berubah',
+  BLOCKED: 'Belum siap',
+  ALREADY_PUBLISHED: 'Sudah terbit',
+};
+
+function publicationCanBeSelected(row: MarketplacePublicationReviewRowDto): boolean {
+  return row.decision === 'NEW' || row.decision === 'UPDATE' || row.decision === 'HISTORY_ONLY';
+}
+
+function publicationIssueMessages(error: unknown): string[] {
+  if (!(error instanceof ApiError) || !error.details || typeof error.details !== 'object') return [];
+  const { issues } = error.details as { issues?: unknown };
+  if (!Array.isArray(issues)) return [];
+  return issues.flatMap((issue) =>
+    issue && typeof issue.message === 'string' ? [issue.message] : [],
+  );
+}
+
+function PublicationReview({ importId, onPublished }: { importId: string; onPublished: () => void }) {
+  const [worstCase] = useWorstCaseMode();
+  const [review, setReview] = useState<MarketplacePublicationReviewDto | null>(null);
+  const [selectedRows, setSelectedRows] = useState<Set<string>>(() => new Set());
+  const [reviewError, setReviewError] = useState('');
+  const [publishError, setPublishError] = useState<{ message: string; issues: string[] } | null>(null);
+  const [loading, setLoading] = useState(!worstCase);
+  const [publishing, setPublishing] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState<{
+    idempotencyKey: string;
+    request: PublishMarketplaceOfferImportRequestDto;
+    fingerprint: string;
+  } | null>(null);
+  const pageSize = 25;
+
+  useEffect(() => {
+    if (worstCase) {
+      setReview(null);
+      setLoading(false);
+      setReviewError('');
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setReviewError('');
+    void marketplaceApi.publicationReview(importId, controller.signal)
+      .then((nextReview) => {
+        if (controller.signal.aborted) return;
+        setReview(nextReview);
+        setSelectedRows(new Set(nextReview.rows.filter(publicationCanBeSelected).map((row) => row.rowId)));
+        setPage(1);
+        setAttempt(null);
+        setPublishError(null);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setReview(null);
+          setReviewError(error instanceof Error
+            ? error.message
+            : 'Review publikasi gagal dimuat karena respons server tidak diterima. Periksa koneksi lalu muat ulang review.');
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [importId, refreshVersion, worstCase]);
+
+  const unpublishedRows = review?.rows.filter((row) => row.decision !== 'ALREADY_PUBLISHED') ?? [];
+  const publishableRows = unpublishedRows.filter(publicationCanBeSelected);
+  const pageCount = Math.max(1, Math.ceil((review?.rows.length ?? 0) / pageSize));
+  const visibleRows = review?.rows.slice((page - 1) * pageSize, page * pageSize) ?? [];
+  const selectedCount = publishableRows.filter((row) => selectedRows.has(row.rowId)).length;
+  const excludedCount = unpublishedRows.length - selectedCount;
+
+  function toggleRow(rowId: string, checked: boolean) {
+    setSelectedRows((current) => {
+      const next = new Set(current);
+      if (checked) next.add(rowId);
+      else next.delete(rowId);
+      return next;
+    });
+    setAttempt(null);
+    setPublishError(null);
+  }
+
+  async function publishSelected() {
+    if (!review || publishing || worstCase) return;
+    const publishRowIds = publishableRows.filter((row) => selectedRows.has(row.rowId)).map((row) => row.rowId);
+    if (publishRowIds.length === 0) {
+      setPublishError({
+        message: 'Publikasi belum dikirim karena belum ada baris yang dipilih untuk terbit. Pilih setidaknya satu baris yang siap terbit.',
+        issues: [],
+      });
+      return;
+    }
+    const publishedIds = new Set(publishRowIds);
+    const requestBody: PublishMarketplaceOfferImportRequestDto = {
+      reviewToken: review.reviewToken,
+      publishRowIds,
+      excludeRowIds: unpublishedRows.filter((row) => !publishedIds.has(row.rowId)).map((row) => row.rowId),
+    };
+    const fingerprint = JSON.stringify(requestBody);
+    const currentAttempt = attempt?.fingerprint === fingerprint
+      ? attempt
+      : { idempotencyKey: globalThis.crypto.randomUUID(), request: requestBody, fingerprint };
+    setAttempt(currentAttempt);
+    setPublishing(true);
+    setPublishError(null);
+    try {
+      await marketplaceApi.publishOfferImport(importId, currentAttempt.request, currentAttempt.idempotencyKey);
+      setRefreshVersion((value) => value + 1);
+      onPublished();
+    } catch (error) {
+      setPublishError({
+        message: error instanceof ApiError
+          ? error.message
+          : 'Publikasi belum dapat dipastikan karena respons server terputus. Muat ulang review untuk memeriksa hasil sebelum mencoba kembali.',
+        issues: publicationIssueMessages(error),
+      });
+      if (error instanceof ApiError && error.errorCode === 'PUBLICATION_REVIEW_STALE') {
+        setRefreshVersion((value) => value + 1);
+      }
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  if (worstCase) {
+    return (
+      <section aria-labelledby="publication-review-heading" className="space-y-3 border-y border-line py-4">
+        <h3 id="publication-review-heading" className="text-base font-semibold text-ink">Review publikasi</h3>
+        <p className="text-sm text-warn-ink">Data simulasi hanya untuk pemeriksaan tampilan. Buka mode data normal untuk memuat review dan menerbitkan penawaran.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section aria-labelledby="publication-review-heading" className="space-y-4 border-y border-line py-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 id="publication-review-heading" className="text-base font-semibold text-ink">Review publikasi</h3>
+          <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">Pilih baris untuk terbit. Baris lain akan dikecualikan dan dapat ditinjau kembali setelah padanan diperbaiki.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setRefreshVersion((value) => value + 1)}
+          disabled={loading || publishing}
+          className="inline-flex min-h-9 items-center gap-2 rounded-control border border-line-input bg-surface px-3 text-sm font-semibold text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action disabled:cursor-wait disabled:opacity-60"
+        >
+          <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          Muat ulang review
+        </button>
+      </div>
+
+      {loading && <p role="status" className="py-3 text-sm text-ink-soft">Memeriksa padanan dan versi harga terkini…</p>}
+      {reviewError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-y border-danger py-3 text-sm text-danger-ink">
+          <p>{reviewError} Periksa akses dan koneksi, lalu muat ulang review.</p>
+          <button type="button" className="min-h-9 rounded-control border border-danger px-3 font-semibold hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action" onClick={() => setRefreshVersion((value) => value + 1)}>
+            Coba muat review lagi
+          </button>
+        </div>
+      )}
+
+      {review && !loading && (
+        <>
+          <dl className="flex flex-wrap gap-x-6 gap-y-2 border-y border-line py-3 text-sm tabular-nums">
+            <div><dt className="inline text-ink-soft">Siap terbit </dt><dd className="inline font-semibold text-ink">{formatNumberId(review.summary.publishableRows)}</dd></div>
+            <div><dt className="inline text-ink-soft">Perlu dikecualikan </dt><dd className="inline font-semibold text-ink">{formatNumberId(review.summary.excludeRequiredRows)}</dd></div>
+            <div><dt className="inline text-ink-soft">Sudah terbit </dt><dd className="inline font-semibold text-ink">{formatNumberId(review.summary.alreadyPublishedRows)}</dd></div>
+          </dl>
+
+          {review.latestPublication && (
+            <div role="status" className="space-y-2 rounded-control border border-line-input bg-selected px-4 py-3 text-sm">
+              <p className="font-semibold text-ink">Publikasi terakhir tersimpan · {formatDateId(review.latestPublication.publishedAt, { includeTime: true })} WIB</p>
+              <ul className="space-y-1 text-ink-soft">
+                {review.latestPublication.published.map((item) => (
+                  <li key={item.offerVersionId} className="break-all">
+                    Baris {formatNumberId(review.rows.find((row) => row.rowId === item.rowId)?.sourceLine ?? 0)} · versi {item.offerVersionId} · {item.effectAtPublication === 'CURRENT' ? 'harga terkini' : 'riwayat saja'}
+                  </li>
+                ))}
+                {review.latestPublication.excludedRowIds.length > 0 && (
+                  <li>{formatNumberId(review.latestPublication.excludedRowIds.length)} baris dikecualikan pada publikasi tersebut.</li>
+                )}
+              </ul>
+            </div>
+          )}
+
+          {review.rows.length === 0 ? (
+            <p className="py-4 text-sm text-ink-soft">Impor ini belum memiliki baris untuk ditinjau.</p>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-xs text-ink-muted">
+                      <th scope="col" className="px-2 py-2 font-semibold">Keputusan</th>
+                      <th scope="col" className="px-2 py-2 font-semibold">Baris dan SKU PBF</th>
+                      <th scope="col" className="px-2 py-2 font-semibold">Harga terkini</th>
+                      <th scope="col" className="px-2 py-2 font-semibold">Usulan dari CSV</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {visibleRows.map((row) => (
+                      <PublicationReviewRow
+                        key={row.rowId}
+                        row={row}
+                        selected={selectedRows.has(row.rowId)}
+                        disabled={publishing || !publicationCanBeSelected(row)}
+                        onChange={(checked) => toggleRow(row.rowId, checked)}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {pageCount > 1 && (
+                <nav aria-label="Halaman review publikasi" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+                  <p className="text-xs tabular-nums text-ink-soft">Baris {formatNumberId((page - 1) * pageSize + 1)}–{formatNumberId(Math.min(page * pageSize, review.rows.length))} dari {formatNumberId(review.rows.length)}</p>
+                  <div className="flex items-center gap-2">
+                    <button type="button" className="min-h-9 rounded-control border border-line-input px-3 text-sm font-semibold text-ink hover:bg-hover disabled:opacity-50" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Sebelumnya</button>
+                    <span className="text-xs tabular-nums text-ink-soft">{formatNumberId(page)} / {formatNumberId(pageCount)}</span>
+                    <button type="button" className="min-h-9 rounded-control border border-line-input px-3 text-sm font-semibold text-ink hover:bg-hover disabled:opacity-50" disabled={page >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>Berikutnya</button>
+                  </div>
+                </nav>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-4">
+                <p className="text-sm text-ink-soft">
+                  {formatNumberId(selectedCount)} baris akan terbit · {formatNumberId(excludedCount)} baris akan dikecualikan
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void publishSelected()}
+                  disabled={loading || publishing || selectedCount === 0}
+                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-nav-ink hover:bg-action-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-sunken disabled:text-ink-muted"
+                >
+                  {publishing && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                  {publishing ? 'Menerbitkan penawaran…' : `Terbitkan ${formatNumberId(selectedCount)} penawaran`}
+                </button>
+              </div>
+              {publishError && (
+                <div role="alert" className="space-y-2 border-t border-danger pt-3 text-sm text-danger-ink">
+                  <p className="font-semibold">{publishError.message}</p>
+                  {publishError.issues.length > 0 && (
+                    <ul className="list-disc space-y-1 pl-5">
+                      {publishError.issues.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}
+                    </ul>
+                  )}
+                  <p>Periksa baris yang disebutkan. Jika koneksi terputus, muat ulang review untuk memastikan apakah publikasi sudah tersimpan.</p>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function PublicationReviewRow({ row, selected, disabled, onChange }: {
+  row: MarketplacePublicationReviewRowDto;
+  selected: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const decisionClass = row.decision === 'BLOCKED' ? 'text-danger-ink' :
+    row.decision === 'HISTORY_ONLY' ? 'text-warn-ink' :
+      row.decision === 'ALREADY_PUBLISHED' ? 'text-ink-soft' : 'text-ink';
+  const offerFacts = (offer: MarketplacePublicationOfferFactsDto | null) => offer ? (
+    <dl className="space-y-1 text-xs tabular-nums">
+      <div><dt className="inline text-ink-soft">Harga </dt><dd className="inline font-semibold text-ink">{formatRupiah(offer.pricePerPack)}</dd></div>
+      <div><dt className="inline text-ink-soft">Kemasan </dt><dd className="inline text-ink">{formatNumberId(offer.unitsPerPack)} unit / {offer.packageLabel}</dd></div>
+      <div><dt className="inline text-ink-soft">Observasi </dt><dd className="inline text-ink">{formatDateId(offer.observedAt, { includeTime: true })}</dd></div>
+    </dl>
+  ) : <span className="text-xs text-ink-muted">Belum ada versi terbit</span>;
+
+  return (
+    <tr className="align-top">
+      <td className="min-w-40 px-2 py-3">
+        <span className={`font-semibold ${decisionClass}`}>{publicationDecisionLabels[row.decision]}</span>
+        {row.reason && <p className="mt-1 max-w-48 text-xs leading-relaxed text-ink-soft">{row.reason === 'INVALID_CSV_ROW' ? 'Data CSV perlu diperbaiki.' : row.reason === 'SUPPLIER_INACTIVE' ? 'PBF berstatus nonaktif.' : row.reason === 'MAPPING_REVIEW_REQUIRED' ? 'Padanan obat atau kemasan perlu diperiksa.' : 'Pilih padanan obat sebelum menerbitkan.'}</p>}
+        {publicationCanBeSelected(row) && (
+          <label className="mt-2 flex items-start gap-2 text-xs font-medium text-ink">
+            <input type="checkbox" checked={selected} disabled={disabled} onChange={(event) => onChange(event.target.checked)} className="mt-0.5 h-4 w-4 accent-action focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action" />
+            Terbitkan baris
+          </label>
+        )}
+      </td>
+      <td className="max-w-56 break-words px-2 py-3 text-xs">
+        <span className="text-ink-soft">Baris {formatNumberId(row.sourceLine)}</span>
+        <p className="mt-1 break-all font-semibold text-ink">{row.supplierSku ?? 'SKU tidak tersedia'}</p>
+        {row.publishedOfferVersionId && <p className="mt-1 break-all text-ink-soft">Versi {row.publishedOfferVersionId}</p>}
+      </td>
+      <td className="px-2 py-3">{offerFacts(row.currentOffer)}</td>
+      <td className="px-2 py-3">{offerFacts(row.proposedOffer)}</td>
+    </tr>
   );
 }
 
