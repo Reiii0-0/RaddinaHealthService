@@ -2,6 +2,7 @@ import * as argon2 from 'argon2';
 import { db, pgPool } from './index';
 import {
   categories,
+  invoiceReceiptAttempts,
   medicineBatches,
   medicines,
   marketplacePurchaseEmailAttempts,
@@ -54,7 +55,10 @@ export async function seedDatabase(): Promise<void> {
   await db.transaction(async (tx) => {
     // Bersihkan tabel dari child ke parent agar eksekusi ulang selalu idempoten dan deterministik
     await tx.delete(marketplacePurchaseEmailAttempts);
+    await tx.delete(invoiceReceiptAttempts);
     await tx.delete(marketplacePurchaseRequestGroups);
+    await tx.delete(pbfInvoiceItems);
+    await tx.delete(pbfInvoices);
     await tx.delete(purchaseOrderItems);
     await tx.delete(purchaseOrders);
     await tx.delete(marketplacePurchaseIssueAttempts);
@@ -70,8 +74,6 @@ export async function seedDatabase(): Promise<void> {
     await tx.delete(saleItems);
     await tx.delete(salesTransactions);
     await tx.delete(stockCards);
-    await tx.delete(pbfInvoiceItems);
-    await tx.delete(pbfInvoices);
     await tx.delete(medicineBatches);
     await tx.delete(medicineUomConversions);
     await tx.delete(medicines);

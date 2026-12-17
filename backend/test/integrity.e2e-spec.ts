@@ -7,7 +7,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp, configuredCorsOrigins } from '../src/main';
 import { seedDatabase } from '../src/db/seed';
 import { db } from '../src/db';
-import { medicineBatches, medicines, salesTransactions, stockCards, purchaseOrders } from '../src/db/schema';
+import { medicineBatches, medicines, pbfInvoices, salesTransactions, stockCards, purchaseOrders } from '../src/db/schema';
 import { MailService } from '../src/modules/mail/mail.service';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
 
@@ -102,6 +102,17 @@ describe('Regresi integritas transaksi dan pemulihan RHS', () => {
     const cards = await db.select().from(stockCards).where(and(eq(stockCards.batchId, batch.id), sql`${stockCards.referenceId} LIKE 'RACE-EXISTING-%'`));
     expect(cards).toHaveLength(12);
     expect(cards.map((c) => c.balanceAfter).sort((a, b) => a - b)).toEqual(Array.from({ length: 12 }, (_, n) => batch.currentStock + n + 1));
+  });
+
+  it('jalur faktur manual tetap tidak tertaut ke SP dan hanya menambah stok satu kali', async () => {
+    const invoiceNumber = 'MANUAL-INVOICE-RECEIPT-REGRESSION';
+    const stockBefore = await freshBatch();
+    const created = await postInvoice(invoiceNumber).expect(201);
+    const [storedInvoice] = await db.select().from(pbfInvoices).where(eq(pbfInvoices.invoiceNumber, invoiceNumber));
+    expect(storedInvoice.purchaseOrderId).toBeNull();
+    expect(created.body.invoiceNumber).toBe(invoiceNumber);
+    expect((await freshBatch()).currentStock).toBe(stockBefore.currentStock + 1);
+    expect(await db.select().from(stockCards).where(eq(stockCards.referenceId, invoiceNumber))).toHaveLength(1);
   });
 
   it('6 faktur bersamaan membuat satu batch baru dengan saldo lengkap', async () => {

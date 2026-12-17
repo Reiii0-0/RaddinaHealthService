@@ -32,6 +32,7 @@ import {
 } from '../../db/schema';
 import { PurchaseOrdersService, type MarketplacePurchaseOrderItemSnapshot } from '../procurement/purchase-orders.service';
 import type { CreatePurchaseOrderDto } from '../procurement/dto/create-purchase-order.dto';
+import { InvoicesService } from '../invoices/invoices.service';
 import type {
   ConfirmMarketplaceOfferImportMappingRequestDto,
   ConfirmMarketplaceOfferImportMappingResponseDto,
@@ -103,6 +104,7 @@ export class MarketplaceService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
     private readonly purchaseOrdersService: PurchaseOrdersService,
+    private readonly invoicesService: InvoicesService,
   ) {}
 
   async createOfferImport(
@@ -1070,7 +1072,7 @@ export class MarketplaceService {
       requirementRows.map((row) => row.requirementId),
     )).groupBy(purchaseOrderItems.marketplaceRequirementId);
     const orderedByRequirement = new Map(orderedRows.map((row) => [row.requirementId, Number(row.orderedBaseQty)]));
-    const requirements: MarketplacePurchaseRequirementProgressDto[] = requirementRows.map((row) => {
+    const requirementsBeforeReceipt: MarketplacePurchaseRequirementProgressDto[] = requirementRows.map((row) => {
       const orderedBaseQty = orderedByRequirement.get(row.requirementId) ?? 0;
       return {
         medicineId: row.medicineId,
@@ -1091,11 +1093,18 @@ export class MarketplaceService {
       .innerJoin(suppliers, eq(marketplacePurchaseRequestGroups.supplierId, suppliers.id))
       .where(eq(marketplacePurchaseRequestGroups.requestId, requestId))
       .orderBy(asc(suppliers.name));
+    const receiptProgressByOrder = await this.invoicesService.getMarketplaceReceiptProgressByPurchaseOrderIds(
+      groupRows.flatMap((row) => row.group.purchaseOrderId ? [row.group.purchaseOrderId] : []),
+    );
     const groups: MarketplacePurchaseRequestGroupDto[] = [];
+    const receivedByMedicine = new Map<string, number>();
     for (const row of groupRows) {
       const order = row.group.purchaseOrderId
         ? await this.purchaseOrdersService.findOnePurchaseOrder(row.group.purchaseOrderId)
         : null;
+      const receiptProgress = row.group.purchaseOrderId
+        ? receiptProgressByOrder.get(row.group.purchaseOrderId)
+        : undefined;
       const items: MarketplacePurchaseReviewItemDto[] = row.group.selectionSnapshot.map((item) => ({
         medicineId: item.medicineId,
         medicineName: item.medicineName,
@@ -1108,6 +1117,23 @@ export class MarketplaceService {
         baseUnit: item.baseUnit,
         pricePerPack: item.pricePerPack,
         subtotal: item.subtotal,
+        ...(order && receiptProgress ? (() => {
+          const orderItem = order.items.find((candidate) =>
+            candidate.medicineId === item.medicineId && candidate.offerVersionId === item.offerVersionId,
+          );
+          const progress = receiptProgress.items.find((candidate) => candidate.purchaseOrderItemId === orderItem?.id);
+          if (progress) {
+            receivedByMedicine.set(
+              item.medicineId,
+              (receivedByMedicine.get(item.medicineId) ?? 0) + progress.receivedBaseQty,
+            );
+          }
+          return progress && orderItem?.id ? {
+            purchaseOrderItemId: orderItem.id,
+            receivedPacks: progress.receivedPacks,
+            remainingPacks: progress.remainingPacks,
+          } : {};
+        })() : {}),
       }));
       const issueDetails = asRecord(row.group.issueDetails);
       groups.push({
@@ -1116,6 +1142,7 @@ export class MarketplaceService {
         issueStatus: row.group.issueStatus as MarketplacePurchaseIssueStatus,
         purchaseOrderId: row.group.purchaseOrderId,
         spNumber: order?.spNumber ?? null,
+        receiptStatus: receiptProgress?.receiptStatus ?? null,
         emailStatus: order?.emailDelivery?.status as MarketplacePurchaseEmailStatus | undefined ?? 'NOT_APPLICABLE',
         issue: row.group.issueCode ? {
           code: row.group.issueCode,
@@ -1131,6 +1158,14 @@ export class MarketplaceService {
         items,
       });
     }
+    const requirements = requirementsBeforeReceipt.map((requirement) => {
+      const receivedBaseQty = receivedByMedicine.get(requirement.medicineId) ?? 0;
+      return {
+        ...requirement,
+        receivedBaseQty,
+        awaitingReceiptBaseQty: Math.max(0, requirement.orderedBaseQty - receivedBaseQty),
+      };
+    });
     const totalOrdered = requirements.reduce((sum, requirement) => sum + requirement.orderedBaseQty, 0);
     const allIssued = requirements.every((requirement) => requirement.orderedBaseQty >= requirement.requestedBaseQty);
     return {

@@ -1110,6 +1110,7 @@ export function ParetoDefektaPage({
                                 <p className="mt-0.5 text-xs text-ink-soft">
                                   {group.issueStatus === 'ISSUED' ? 'SP terbit' : group.issueStatus === 'ISSUING' ? 'SP sedang diterbitkan' : group.issueStatus === 'REVIEW_REQUIRED' ? 'Perlu review penawaran' : 'Penerbitan SP gagal'} · {' '}
                                   {group.emailStatus === 'SENT' ? 'email diterima server' : group.emailStatus === 'FAILED' ? 'email gagal' : group.emailStatus === 'DELIVERY_UNKNOWN' ? 'hasil email belum pasti' : group.emailStatus === 'SENDING' ? 'email sedang dikirim' : group.emailStatus === 'NOT_ATTEMPTED' ? 'email belum dicoba' : 'email tidak berlaku'}
+                                  {group.receiptStatus && ` · ${group.receiptStatus === 'COMPLETE' ? 'faktur lengkap' : group.receiptStatus === 'PARTIALLY_RECEIVED' ? 'faktur sebagian' : 'menunggu faktur'}`}
                                 </p>
                                 {group.issue && <p className="mt-1 text-xs text-warn-ink">{group.issue.message}</p>}
                                 {group.emailIssue && <p className="mt-1 text-xs text-danger-ink">Kode {group.emailIssue.code}{group.emailIssue.retryable ? ', dapat dicoba ulang' : ', periksa status PBF sebelum mengirim ulang'}</p>}
@@ -1121,6 +1122,15 @@ export function ParetoDefektaPage({
                                     {retryingEmail === group.purchaseOrderId ? 'Mengirim email…' : 'Kirim ulang email SP'}
                                   </button>
                                 )}
+                                {group.purchaseOrderId && (
+                                  <button
+                                    type="button"
+                                    className={secondaryBtn}
+                                    onClick={() => navigateTo(`/invoices?purchaseOrderId=${encodeURIComponent(group.purchaseOrderId!)}`)}
+                                  >
+                                    {group.receiptStatus === 'COMPLETE' ? 'Lihat faktur' : 'Terima faktur'}
+                                  </button>
+                                )}
                               </div>
                               <details className="w-full text-sm">
                                 <summary className="inline-flex min-h-8 cursor-pointer items-center font-semibold text-action underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">Lihat rincian SP</summary>
@@ -1129,6 +1139,11 @@ export function ParetoDefektaPage({
                                     <li key={`${item.offerVersionId}:${item.medicineId}`} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
                                       <span>{item.medicineName} · {formatNumberId(item.orderedBaseQty)} {item.baseUnit}</span>
                                       <span className="tabular-nums">{formatNumberId(item.quantityPacks)} {item.packageLabel} × {formatRupiah(item.pricePerPack)}</span>
+                                      {item.receivedPacks !== undefined && (
+                                        <span className="basis-full text-ink-soft">
+                                          {formatNumberId(item.receivedPacks)} {item.packageLabel} diterima · {formatNumberId(item.remainingPacks ?? 0)} menunggu
+                                        </span>
+                                      )}
                                     </li>
                                   ))}
                                 </ul>

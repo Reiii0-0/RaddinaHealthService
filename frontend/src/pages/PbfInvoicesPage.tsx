@@ -28,6 +28,7 @@ import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
 import { Pagination } from '@/components/shared/Pagination';
 import { SupplierManager } from '@/components/shared/SupplierManager';
 import { FileDropzone } from '@/components/shared/FileDropzone';
+import { MarketplaceReceiptPanel } from '@/components/inventory/MarketplaceReceiptPanel';
 
 interface ValidationErrorItem {
   fieldId: string;
@@ -97,6 +98,17 @@ export const PbfInvoicesPage: React.FC = () => {
   const [serverSubmitError, setServerSubmitError] = useState('');
   const [savedInvoice, setSavedInvoice] = useState<SavedInvoiceState | null>(null);
   const [isUploadingAfterSave, setIsUploadingAfterSave] = useState(false);
+  const [marketplaceReceiptId, setMarketplaceReceiptId] = useState(
+    () => new URLSearchParams(window.location.search).get('purchaseOrderId'),
+  );
+
+  useEffect(() => {
+    const syncMarketplaceReceiptId = () => {
+      setMarketplaceReceiptId(new URLSearchParams(window.location.search).get('purchaseOrderId'));
+    };
+    window.addEventListener('popstate', syncMarketplaceReceiptId);
+    return () => window.removeEventListener('popstate', syncMarketplaceReceiptId);
+  }, []);
 
   // Modal Unggah Pindai untuk faktur yang sudah ada di daftar
   const [uploadInvoice, setUploadInvoice] = useState<PbfInvoiceSummaryDto | null>(null);
@@ -517,6 +529,20 @@ export const PbfInvoicesPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {marketplaceReceiptId && (
+        <MarketplaceReceiptPanel
+          key={marketplaceReceiptId}
+          purchaseOrderId={marketplaceReceiptId}
+          onClose={() => {
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.delete('purchaseOrderId');
+            window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+            setMarketplaceReceiptId(null);
+          }}
+          onSaved={() => void loadInitialData()}
+        />
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-sm text-ink-soft">

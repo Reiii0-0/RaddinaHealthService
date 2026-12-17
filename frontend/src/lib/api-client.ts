@@ -13,6 +13,9 @@ import {
   type SaleSummaryDto,
   type CreateMedicineRequestDto,
   type CreatePbfInvoiceRequestDto,
+  type CreateMarketplaceReceiptRequestDto,
+  type CreateMarketplaceReceiptResponseDto,
+  type MarketplacePurchaseOrderReceiptContextDto,
   type CreatePurchaseOrderRequestDto,
   type ConfirmMarketplaceOfferImportMappingRequestDto,
   type ConfirmMarketplaceOfferImportMappingResponseDto,
@@ -89,6 +92,7 @@ export interface CategoryDto {
 export interface PbfInvoiceItemDto {
   id: string;
   invoiceId?: string;
+  purchaseOrderItemId?: string | null;
   medicineId: string;
   medicineName?: string;
   medicineSku?: string;
@@ -109,6 +113,7 @@ export interface PbfInvoiceSummaryDto {
   id: string;
   invoiceNumber: string;
   supplierId: string;
+  purchaseOrderId?: string | null;
   supplierName?: string;
   supplierCode?: string;
   receivedByUserId?: string;
@@ -652,6 +657,19 @@ export const invoicesApi = {
   detail: (id: string) => apiClient.get<PbfInvoiceSummaryDto>(API_ROUTES.INVOICES.DETAIL(id)),
   create: (dto: CreatePbfInvoiceRequestDto) =>
     apiClient.post<PbfInvoiceSummaryDto>(API_ROUTES.INVOICES.CREATE, dto),
+  marketplaceReceiptContext: (purchaseOrderId: string) =>
+    apiClient.get<MarketplacePurchaseOrderReceiptContextDto>(
+      API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(purchaseOrderId),
+    ),
+  createMarketplaceReceipt: (
+    purchaseOrderId: string,
+    idempotencyKey: string,
+    dto: CreateMarketplaceReceiptRequestDto,
+  ) => apiClient.post<CreateMarketplaceReceiptResponseDto>(
+    API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(purchaseOrderId),
+    dto,
+    { headers: { 'Idempotency-Key': idempotencyKey } },
+  ),
   uploadScan: (id: string, file: File) =>
     apiClient.upload<PbfInvoiceSummaryDto | { scanFilePath: string }>(
       API_ROUTES.INVOICES.UPLOAD_SCAN(id),
