@@ -178,6 +178,10 @@ export const API_ROUTES = {
     PURCHASE_ORDERS: '/api/v1/procurement/purchase-orders',
     PURCHASE_ORDER_DETAIL: (id: string) => `/api/v1/procurement/purchase-orders/${id}`,
     RESEND_PURCHASE_ORDER: (id: string) => `/api/v1/procurement/purchase-orders/${id}/resend`,
+    PURCHASE_ORDER_RECEIPT_CONTEXT: (id: string) =>
+      `/api/v1/procurement/purchase-orders/${id}/receipt-context`,
+    PURCHASE_ORDER_RECEIPTS: (id: string) =>
+      `/api/v1/procurement/purchase-orders/${id}/receipts`,
   },
   NOTIFICATIONS: {
     ACTIVE: '/api/v1/notifications',
@@ -612,6 +616,9 @@ export interface MarketplacePurchaseReviewItemDto {
   baseUnit: string;
   pricePerPack: number;
   subtotal: number;
+  purchaseOrderItemId?: string;
+  receivedPacks?: number;
+  remainingPacks?: number;
 }
 
 export interface MarketplacePurchaseReviewDraftDto {
@@ -675,6 +682,7 @@ export interface MarketplacePurchaseRequestGroupDto {
   issueStatus: MarketplacePurchaseIssueStatus;
   purchaseOrderId: string | null;
   spNumber: string | null;
+  receiptStatus?: MarketplaceReceiptStatus | null;
   emailStatus: MarketplacePurchaseEmailStatus;
   issue: MarketplacePurchaseGroupIssueDto | null;
   emailIssue: { code: string; retryable: boolean } | null;
@@ -689,6 +697,108 @@ export interface MarketplacePurchaseRequestDto {
   createdAt: string;
   requirements: MarketplacePurchaseRequirementProgressDto[];
   groups: MarketplacePurchaseRequestGroupDto[];
+}
+
+export type MarketplaceReceiptStatus =
+  | 'NOT_RECEIVED'
+  | 'PARTIALLY_RECEIVED'
+  | 'COMPLETE';
+
+export interface MarketplacePurchaseOrderReceiptItemDto {
+  purchaseOrderItemId: string;
+  medicineId: string;
+  medicineName: string;
+  medicineSku: string;
+  baseUnit: string;
+  uomUnitName: string;
+  multiplierToBase: number;
+  orderedQtyInUom: number;
+  receivedQtyInUom: number;
+  remainingQtyInUom: number;
+  orderedBaseQty: number;
+  receivedBaseQty: number;
+  remainingBaseQty: number;
+  orderedPricePerUom: number;
+  receivable: boolean;
+  blockedReason: string | null;
+}
+
+export interface MarketplacePurchaseOrderReceiptContextDto {
+  purchaseOrderId: string;
+  spNumber: string;
+  requestId: string;
+  supplier: { id: string; name: string };
+  receiptStatus: MarketplaceReceiptStatus;
+  items: MarketplacePurchaseOrderReceiptItemDto[];
+  receipts: Array<{
+    invoiceId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    totalAmount: number;
+    createdAt: string;
+  }>;
+}
+
+export interface CreateMarketplaceReceiptItemInputDto {
+  purchaseOrderItemId: string;
+  batchNumber: string;
+  expiryDate: string;
+  qtyInUom: number;
+  purchasePricePerUom: number;
+}
+
+export interface CreateMarketplaceReceiptRequestDto {
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string;
+  notes?: string;
+  items: CreateMarketplaceReceiptItemInputDto[];
+}
+
+export interface MarketplacePurchaseOrderReceiptProgressDto {
+  purchaseOrderId: string;
+  receiptStatus: MarketplaceReceiptStatus;
+  items: Array<{
+    purchaseOrderItemId: string;
+    orderedBaseQty: number;
+    receivedBaseQty: number;
+    remainingBaseQty: number;
+  }>;
+}
+
+export interface MarketplacePurchaseRequestReceiptProgressDto {
+  requestId: string;
+  requirements: Array<{
+    medicineId: string;
+    baseUnit: string;
+    requestedBaseQty: number;
+    orderedBaseQty: number;
+    notOrderedBaseQty: number;
+    receivedBaseQty: number;
+    awaitingReceiptBaseQty: number;
+  }>;
+}
+
+export interface CreateMarketplaceReceiptResponseDto {
+  invoice: {
+    id: string;
+    invoiceNumber: string;
+    purchaseOrderId: string;
+    totalAmount: number;
+    items: Array<{
+      purchaseOrderItemId: string;
+      batchNumber: string;
+      qtyInUom: number;
+      multiplierToBase: number;
+      receivedBaseQty: number;
+      purchasePricePerUom: number;
+    }>;
+  };
+  progressAtPosting: {
+    purchaseOrder: MarketplacePurchaseOrderReceiptProgressDto;
+    request: MarketplacePurchaseRequestReceiptProgressDto;
+  };
+  replayed: boolean;
 }
 
 export interface IssueMarketplacePurchaseRequestRequestDto {

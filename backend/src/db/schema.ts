@@ -518,6 +518,8 @@ export const pbfInvoices = pgTable('pbf_invoices', {
   supplierId: uuid('supplier_id')
     .notNull()
     .references(() => suppliers.id, { onDelete: 'restrict' }),
+  purchaseOrderId: uuid('purchase_order_id')
+    .references(() => purchaseOrders.id, { onDelete: 'restrict' }),
   receivedByUserId: uuid('received_by_user_id')
     .notNull()
     .references(() => users.id, { onDelete: 'restrict' }),
@@ -539,6 +541,8 @@ export const pbfInvoiceItems = pgTable('pbf_invoice_items', {
   invoiceId: uuid('invoice_id')
     .notNull()
     .references(() => pbfInvoices.id, { onDelete: 'cascade' }),
+  purchaseOrderItemId: uuid('purchase_order_item_id')
+    .references(() => purchaseOrderItems.id, { onDelete: 'restrict' }),
   medicineId: uuid('medicine_id')
     .notNull()
     .references(() => medicines.id, { onDelete: 'restrict' }),
@@ -743,6 +747,68 @@ export const purchaseOrderItems = pgTable(
   ],
 );
 
+export interface InvoiceReceiptProgressSnapshot {
+  purchaseOrder: {
+    purchaseOrderId: string;
+    receiptStatus: 'NOT_RECEIVED' | 'PARTIALLY_RECEIVED' | 'COMPLETE';
+    items: Array<{
+      purchaseOrderItemId: string;
+      orderedBaseQty: number;
+      receivedBaseQty: number;
+      remainingBaseQty: number;
+    }>;
+  };
+  request: {
+    requestId: string;
+    requirements: Array<{
+      medicineId: string;
+      baseUnit: string;
+      requestedBaseQty: number;
+      orderedBaseQty: number;
+      notOrderedBaseQty: number;
+      receivedBaseQty: number;
+      awaitingReceiptBaseQty: number;
+    }>;
+  };
+}
+
+export const invoiceReceiptAttempts = pgTable(
+  'invoice_receipt_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
+    requestHash: varchar('request_hash', { length: 64 }).notNull(),
+    purchaseOrderId: uuid('purchase_order_id')
+      .notNull()
+      .references(() => purchaseOrders.id, { onDelete: 'restrict' }),
+    invoiceId: uuid('invoice_id')
+      .notNull()
+      .references(() => pbfInvoices.id, { onDelete: 'restrict' }),
+    progressAtPosting: jsonb('progress_at_posting')
+      .$type<InvoiceReceiptProgressSnapshot>()
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_invoice_receipt_attempt_idempotency_key').on(table.idempotencyKey),
+    uniqueIndex('uq_invoice_receipt_attempt_invoice').on(table.invoiceId),
+    index('idx_invoice_receipt_attempt_purchase_order').on(
+      table.purchaseOrderId,
+      table.createdAt,
+    ),
+    check(
+      'chk_invoice_receipt_attempt_hash_format',
+      sql`${table.requestHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      'chk_invoice_receipt_attempt_key_nonempty',
+      sql`length(trim(${table.idempotencyKey})) > 0`,
+    ),
+  ],
+);
+
 // ============================================================================
 // 7. DRIZZLE RELATIONS
 // ============================================================================
@@ -814,6 +880,10 @@ export const pbfInvoicesRelations = relations(pbfInvoices, ({ one, many }) => ({
     fields: [pbfInvoices.receivedByUserId],
     references: [users.id],
   }),
+  purchaseOrder: one(purchaseOrders, {
+    fields: [pbfInvoices.purchaseOrderId],
+    references: [purchaseOrders.id],
+  }),
   items: many(pbfInvoiceItems),
 }));
 
@@ -831,6 +901,10 @@ export const pbfInvoiceItemsRelations = relations(
     batch: one(medicineBatches, {
       fields: [pbfInvoiceItems.batchId],
       references: [medicineBatches.id],
+    }),
+    purchaseOrderItem: one(purchaseOrderItems, {
+      fields: [pbfInvoiceItems.purchaseOrderItemId],
+      references: [purchaseOrderItems.id],
     }),
   }),
 );
@@ -889,7 +963,7 @@ export const purchaseOrdersRelations = relations(
 
 export const purchaseOrderItemsRelations = relations(
   purchaseOrderItems,
-  ({ one }) => ({
+  ({ one, many }) => ({
     purchaseOrder: one(purchaseOrders, {
       fields: [purchaseOrderItems.purchaseOrderId],
       references: [purchaseOrders.id],
@@ -898,6 +972,7 @@ export const purchaseOrderItemsRelations = relations(
       fields: [purchaseOrderItems.medicineId],
       references: [medicines.id],
     }),
+    invoiceItems: many(pbfInvoiceItems),
   }),
 );
 

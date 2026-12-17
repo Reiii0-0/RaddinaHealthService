@@ -1,11 +1,11 @@
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { asc, count, eq } from 'drizzle-orm';
+import { and, asc, count, eq } from 'drizzle-orm';
 import { API_ROUTES, MARKETPLACE_CSV_HEADERS, type MarketplacePurchaseReviewRequestDto, type PublishMarketplaceOfferImportRequestDto } from '@shared/api-contracts';
 import { AppModule } from '../src/app.module';
 import { db } from '../src/db';
-import { categories, marketplacePurchaseEmailAttempts, marketplacePurchaseIssueAttempts, medicineBatches, medicineUomConversions, medicines, purchaseOrderItems, purchaseOrders, stockCards, suppliers } from '../src/db/schema';
+import { categories, invoiceReceiptAttempts, marketplacePurchaseEmailAttempts, marketplacePurchaseIssueAttempts, medicineBatches, medicineUomConversions, medicines, pbfInvoiceItems, pbfInvoices, purchaseOrderItems, purchaseOrders, stockCards, suppliers } from '../src/db/schema';
 import { configureApp } from '../src/main';
 import { MailService } from '../src/modules/mail/mail.service';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
@@ -14,9 +14,9 @@ const FIXTURE_NOW = Date.now();
 const VALID_UNTIL = new Date(FIXTURE_NOW + 90 * 24 * 60 * 60 * 1_000).toISOString();
 const OBSERVED_AT = new Date(FIXTURE_NOW - 5 * 60 * 1_000).toISOString();
 const UPDATED_OBSERVED_AT = new Date(FIXTURE_NOW - 60 * 1_000).toISOString();
-interface OfferInput { supplierSku: string; pricePerPack: number; availablePacks: number; observedAt: string }
+interface OfferInput { supplierSku: string; pricePerPack: number; availablePacks: number; observedAt: string; catalogUnitName?: string }
 
-describe('PR-04 Marketplace purchase review and purchase orders', () => {
+describe('Marketplace purchase orders and receipts', () => {
   let app: NestExpressApplication;
   let mailMock: { sendPurchaseOrderEmail: jest.Mock };
   let ownerToken: string;
@@ -86,7 +86,7 @@ describe('PR-04 Marketplace purchase review and purchase orders', () => {
       .set('Authorization', `Bearer ${ownerToken}`).expect(200);
     const row = preview.body.rows[0] as { id: string; mappingRevision: number | null };
     await request(app.getHttpServer()).put(API_ROUTES.MARKETPLACE.OFFER_IMPORT_ROW_MAPPING(uploaded.body.id, row.id))
-      .set('Authorization', `Bearer ${ownerToken}`).send({ medicineId, catalogUnitName: 'Kotak', expectedBaseUnit: 'tablet',
+      .set('Authorization', `Bearer ${ownerToken}`).send({ medicineId, catalogUnitName: offer.catalogUnitName ?? 'Kotak', expectedBaseUnit: 'tablet',
         expectedMultiplierToBase: 100, expectedMappingRevision: row.mappingRevision }).expect(200);
     const publicationReview = await request(app.getHttpServer())
       .get(API_ROUTES.MARKETPLACE.OFFER_IMPORT_PUBLICATION_REVIEW(uploaded.body.id))
@@ -171,6 +171,220 @@ describe('PR-04 Marketplace purchase review and purchase orders', () => {
     expect(mailMock.sendPurchaseOrderEmail).toHaveBeenCalledTimes(2);
     await request(app.getHttpServer()).get(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(first.body.requestId))
       .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+  });
+
+  it('receives 45 then 15 packs from SP A, keeps SP B waiting, and replays without duplicate stock', async () => {
+    const offerA = await publishOffer(supplierAId, {
+      supplierSku: 'MVP-RECEIPT-A', pricePerPack: 20_000, availablePacks: 60, observedAt: OBSERVED_AT,
+    });
+    const offerB = await publishOffer(supplierBId, {
+      supplierSku: 'MVP-RECEIPT-B', pricePerPack: 21_000, availablePacks: 40, observedAt: OBSERVED_AT,
+    });
+    const review = await createReview([
+      { offerVersionId: offerA, quantityPacks: 60 }, { offerVersionId: offerB, quantityPacks: 40 },
+    ]);
+    const issued = await request(app.getHttpServer()).post(API_ROUTES.MARKETPLACE.ISSUE_PURCHASE_REQUEST)
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-issue-60-40')
+      .send({ reviewToken: review.reviewToken }).expect(201);
+    const groupA = issued.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierAId);
+    const groupB = issued.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierBId);
+    const contextAResponse = await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    const contextBResponse = await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(groupB.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    const orderItemA = contextAResponse.body.items[0] as { purchaseOrderItemId: string };
+    expect(contextAResponse.body).toMatchObject({ receiptStatus: 'NOT_RECEIVED' });
+    expect(contextAResponse.body.items[0]).toMatchObject({ orderedQtyInUom: 60, receivedQtyInUom: 0, remainingQtyInUom: 60 });
+    expect(contextBResponse.body.items[0]).toMatchObject({ orderedQtyInUom: 40, receivedQtyInUom: 0, remainingQtyInUom: 40 });
+    await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${cashierToken}`).expect(403);
+
+    const invoiceDate = new Date().toISOString().slice(0, 10);
+    const dueDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const firstPayload = {
+      invoiceNumber: 'MVP-RECEIPT-45', invoiceDate, dueDate,
+      items: [
+        { purchaseOrderItemId: orderItemA.purchaseOrderItemId, batchNumber: 'MVP-RECEIPT-A-20',
+          expiryDate: '2030-12-31', qtyInUom: 20, purchasePricePerUom: 20_000 },
+        { purchaseOrderItemId: orderItemA.purchaseOrderItemId, batchNumber: 'MVP-RECEIPT-A-25',
+          expiryDate: '2030-12-31', qtyInUom: 25, purchasePricePerUom: 20_000 },
+      ],
+    };
+    const blankPrice = await request(app.getHttpServer())
+      .post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-empty-price')
+      .send({ ...firstPayload, invoiceNumber: 'MVP-RECEIPT-EMPTY-PRICE',
+        items: [{ ...firstPayload.items[0], purchasePricePerUom: '' }] }).expect(400);
+    expect(blankPrice.body.errorCode).toBe('BAD_REQUEST');
+    expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.invoiceNumber, 'MVP-RECEIPT-EMPTY-PRICE'))).toHaveLength(0);
+    for (const [index, invalidPrice] of [false, true, null].entries()) {
+      const invoiceNumber = `MVP-RECEIPT-INVALID-PRICE-${index}`;
+      const invalidResponse = await request(app.getHttpServer())
+        .post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(groupA.purchaseOrderId))
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .set('Idempotency-Key', `marketplace-receipt-invalid-price-${index}`)
+        .send({ ...firstPayload, invoiceNumber,
+          items: [{ ...firstPayload.items[0], purchasePricePerUom: invalidPrice }] }).expect(400);
+      expect(invalidResponse.body.errorCode).toBe('BAD_REQUEST');
+      expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.invoiceNumber, invoiceNumber))).toHaveLength(0);
+    }
+    const uppercasePurchaseOrderId = (groupA.purchaseOrderId as string).toUpperCase();
+    const postFirst = () => request(app.getHttpServer())
+      .post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(uppercasePurchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-a-45')
+      .send(firstPayload);
+    const first = await postFirst().expect(201);
+    expect(first.body.invoice).toMatchObject({ invoiceNumber: 'MVP-RECEIPT-45', purchaseOrderId: groupA.purchaseOrderId });
+    expect(first.body.progressAtPosting.purchaseOrder.items[0]).toMatchObject({
+      purchaseOrderItemId: orderItemA.purchaseOrderItemId, orderedBaseQty: 6_000, receivedBaseQty: 4_500, remainingBaseQty: 1_500,
+    });
+    expect(first.body.progressAtPosting.request.requirements[0]).toMatchObject({
+      requestedBaseQty: 10_000, orderedBaseQty: 10_000, notOrderedBaseQty: 0,
+      receivedBaseQty: 4_500, awaitingReceiptBaseQty: 5_500,
+    });
+    const requestAfterFirstReceipt = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(issued.body.requestId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    expect(requestAfterFirstReceipt.body.requirements[0]).toMatchObject({
+      receivedBaseQty: 4_500, awaitingReceiptBaseQty: 5_500,
+    });
+    expect(requestAfterFirstReceipt.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierAId))
+      .toMatchObject({ receiptStatus: 'PARTIALLY_RECEIVED', items: [{ receivedPacks: 45, remainingPacks: 15 }] });
+    expect(requestAfterFirstReceipt.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierBId))
+      .toMatchObject({ receiptStatus: 'NOT_RECEIVED', items: [{ receivedPacks: 0, remainingPacks: 40 }] });
+    const firstBatches = await db.select().from(medicineBatches).where(and(
+      eq(medicineBatches.medicineId, medicineId), eq(medicineBatches.supplierId, supplierAId),
+    ));
+    expect(firstBatches.reduce((total, batch) => total + batch.currentStock, 0)).toBe(4_500);
+    expect(firstBatches).toHaveLength(2);
+
+    const batchConflict = await request(app.getHttpServer())
+      .post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-batch-ed-conflict')
+      .send({ ...firstPayload, invoiceNumber: 'MVP-RECEIPT-BATCH-CONFLICT',
+        items: [{ ...firstPayload.items[0], expiryDate: '2031-12-31', qtyInUom: 1 }] }).expect(409);
+    expect(batchConflict.body.errorCode).toBe('RECEIPT_BATCH_CONFLICT');
+    expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.invoiceNumber, 'MVP-RECEIPT-BATCH-CONFLICT'))).toHaveLength(0);
+
+    const replay = await postFirst().expect(200);
+    expect(replay.body).toMatchObject({ replayed: true, invoice: { id: first.body.invoice.id },
+      progressAtPosting: first.body.progressAtPosting });
+    const changedPayload = await request(app.getHttpServer()).post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-a-45')
+      .send({ ...firstPayload, items: [{ ...firstPayload.items[0], qtyInUom: 21 }, firstPayload.items[1]] }).expect(409);
+    expect(changedPayload.body.errorCode).toBe('IDEMPOTENCY_KEY_CONFLICT');
+    await request(app.getHttpServer()).post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-a-45-new-key')
+      .send(firstPayload).expect(409);
+    expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.purchaseOrderId, groupA.purchaseOrderId))).toHaveLength(1);
+    expect(await db.select().from(invoiceReceiptAttempts).where(eq(invoiceReceiptAttempts.purchaseOrderId, groupA.purchaseOrderId))).toHaveLength(1);
+    expect(await db.select().from(pbfInvoiceItems).where(eq(pbfInvoiceItems.invoiceId, first.body.invoice.id))).toHaveLength(2);
+    expect(await db.select().from(stockCards).where(eq(stockCards.referenceId, 'MVP-RECEIPT-45'))).toHaveLength(2);
+
+    const second = await request(app.getHttpServer())
+      .post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-a-15')
+      .send({ ...firstPayload, invoiceNumber: 'MVP-RECEIPT-15',
+        items: [{ ...firstPayload.items[0], batchNumber: 'MVP-RECEIPT-A-15', qtyInUom: 15 }] }).expect(201);
+    expect(second.body.progressAtPosting.purchaseOrder.items[0]).toMatchObject({
+      orderedBaseQty: 6_000, receivedBaseQty: 6_000, remainingBaseQty: 0,
+    });
+    expect(second.body.progressAtPosting.request.requirements[0]).toMatchObject({
+      receivedBaseQty: 6_000, awaitingReceiptBaseQty: 4_000,
+    });
+    const contextAAfter = await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(groupA.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    const contextBAfter = await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(groupB.purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    expect(contextAAfter.body).toMatchObject({ receiptStatus: 'COMPLETE' });
+    expect(contextAAfter.body.items[0]).toMatchObject({ receivedQtyInUom: 60, remainingQtyInUom: 0 });
+    expect(contextBAfter.body).toMatchObject({ receiptStatus: 'NOT_RECEIVED' });
+    expect(contextBAfter.body.items[0]).toMatchObject({ receivedQtyInUom: 0, remainingQtyInUom: 40 });
+    const requestAfterSecondReceipt = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(issued.body.requestId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    expect(requestAfterSecondReceipt.body.requirements[0]).toMatchObject({
+      receivedBaseQty: 6_000, awaitingReceiptBaseQty: 4_000,
+    });
+    expect(requestAfterSecondReceipt.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierAId))
+      .toMatchObject({ receiptStatus: 'COMPLETE', items: [{ receivedPacks: 60, remainingPacks: 0 }] });
+    expect(requestAfterSecondReceipt.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierBId))
+      .toMatchObject({ receiptStatus: 'NOT_RECEIVED', items: [{ receivedPacks: 0, remainingPacks: 40 }] });
+    const batchesA = await db.select().from(medicineBatches).where(and(
+      eq(medicineBatches.medicineId, medicineId), eq(medicineBatches.supplierId, supplierAId),
+    ));
+    expect(batchesA.reduce((total, batch) => total + batch.currentStock, 0)).toBe(6_000);
+    expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.purchaseOrderId, groupA.purchaseOrderId))).toHaveLength(2);
+  });
+
+  it('serializes competing receipts so only one can consume the final 60 packs', async () => {
+    const offer = await publishOffer(supplierAId, {
+      supplierSku: 'MVP-RECEIPT-RACE', pricePerPack: 20_000, availablePacks: 60, observedAt: OBSERVED_AT,
+    });
+    const review = await createReview([{ offerVersionId: offer, quantityPacks: 60 }], 6_000);
+    const issued = await request(app.getHttpServer()).post(API_ROUTES.MARKETPLACE.ISSUE_PURCHASE_REQUEST)
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-race-issue')
+      .send({ reviewToken: review.reviewToken }).expect(201);
+    const purchaseOrderId = issued.body.groups[0].purchaseOrderId as string;
+    const context = await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    const purchaseOrderItemId = context.body.items[0].purchaseOrderItemId as string;
+    const body = (invoiceNumber: string) => ({
+      invoiceNumber, invoiceDate: new Date().toISOString().slice(0, 10),
+      dueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      items: [{ purchaseOrderItemId, batchNumber: `MVP-RACE-${invoiceNumber}`, expiryDate: '2030-12-31',
+        qtyInUom: 40, purchasePricePerUom: 20_000 }],
+    });
+    const race = await Promise.all([
+      request(app.getHttpServer()).post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(purchaseOrderId))
+        .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-race-1')
+        .send(body('MVP-RACE-1')),
+      request(app.getHttpServer()).post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(purchaseOrderId))
+        .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-race-2')
+        .send(body('MVP-RACE-2')),
+    ]);
+    expect(race.map((result) => result.status).sort()).toEqual([201, 409]);
+    expect(race.find((result) => result.status === 409)?.body.errorCode).toBe('RECEIPT_EXCEEDS_REMAINING');
+    const batches = await db.select().from(medicineBatches).where(eq(medicineBatches.medicineId, medicineId));
+    expect(batches.reduce((total, batch) => total + batch.currentStock, 0)).toBe(4_000);
+    expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.purchaseOrderId, purchaseOrderId))).toHaveLength(1);
+    const successfulInvoiceNumber = race.find((result) => result.status === 201)?.body.invoice.invoiceNumber as string;
+    expect(await db.select().from(stockCards).where(eq(stockCards.referenceId, successfulInvoiceNumber))).toHaveLength(1);
+  });
+
+  it('posts with the exact catalog unit when a unit name contains a SQL LIKE wildcard', async () => {
+    await db.insert(medicineUomConversions).values([
+      { medicineId, unitName: 'KotakX', multiplierToBase: 2, sellingPriceRegular: 2, sellingPricePartner: 2 },
+      { medicineId, unitName: 'Kotak_', multiplierToBase: 100, sellingPriceRegular: 100, sellingPricePartner: 100 },
+    ]);
+    const offer = await publishOffer(supplierAId, {
+      supplierSku: 'MVP-RECEIPT-WILDCARD', pricePerPack: 20_000, availablePacks: 10,
+      observedAt: OBSERVED_AT, catalogUnitName: 'Kotak_',
+    });
+    const review = await createReview([{ offerVersionId: offer, quantityPacks: 10 }], 1_000);
+    const issued = await request(app.getHttpServer()).post(API_ROUTES.MARKETPLACE.ISSUE_PURCHASE_REQUEST)
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-wildcard-issue')
+      .send({ reviewToken: review.reviewToken }).expect(201);
+    const purchaseOrderId = issued.body.groups[0].purchaseOrderId as string;
+    const context = await request(app.getHttpServer())
+      .get(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    const result = await request(app.getHttpServer())
+      .post(API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPTS(purchaseOrderId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).set('Idempotency-Key', 'marketplace-receipt-wildcard-1')
+      .send({ invoiceNumber: 'MVP-RECEIPT-WILDCARD-1', invoiceDate: new Date().toISOString().slice(0, 10),
+        dueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+        items: [{ purchaseOrderItemId: context.body.items[0].purchaseOrderItemId, batchNumber: 'MVP-WILDCARD-LOT',
+          expiryDate: '2030-12-31', qtyInUom: 3, purchasePricePerUom: 20_000 }] }).expect(201);
+    expect(result.body.invoice.items[0]).toMatchObject({ qtyInUom: 3, multiplierToBase: 100, receivedBaseQty: 300 });
+    const [batch] = await db.select().from(medicineBatches).where(eq(medicineBatches.batchNumber, 'MVP-WILDCARD-LOT'));
+    expect(batch.currentStock).toBe(300);
   });
 
   it('issues the unchanged PBF and reviews the other PBF again when its price changes', async () => {

@@ -306,6 +306,11 @@ Run `pnpm db:push` to create or update a development database from `schema.ts`. 
 | [`20261207_po_idempotency.sql`](../backend/migrations/20261207_po_idempotency.sql) | Purchase order idempotency key and payload hash |
 | [`20261208_expense_entries.sql`](../backend/migrations/20261208_expense_entries.sql) | `expense_category` enum and `expense_entries` table |
 | [`20261208_user_bio.sql`](../backend/migrations/20261208_user_bio.sql) | `users.bio` |
+| [`20261217_marketplace_offer_imports.sql`](../backend/migrations/20261217_marketplace_offer_imports.sql) | PBF offer import previews and row mappings |
+| [`20261217_marketplace_supplier_products.sql`](../backend/migrations/20261217_marketplace_supplier_products.sql) | Mapped supplier products and package snapshots |
+| [`20261217_supplier_offer_publications.sql`](../backend/migrations/20261217_supplier_offer_publications.sql) | Immutable PBF offer versions and publication links |
+| [`20261218_marketplace_purchase_requests.sql`](../backend/migrations/20261218_marketplace_purchase_requests.sql) | Marketplace request reviews, purchase order snapshots, and email attempts |
+| [`20261218_marketplace_invoice_receipts.sql`](../backend/migrations/20261218_marketplace_invoice_receipts.sql) | Purchase order links on invoices, receipt line links, and idempotent receipt attempts |
 
 Back up the database before applying schema changes. `drizzle-kit push` can ask interactive questions on destructive changes, so review its plan first.
 
