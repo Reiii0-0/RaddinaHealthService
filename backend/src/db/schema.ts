@@ -71,6 +71,35 @@ export const poStatusEnum = pgEnum('po_status', [
   'RECEIVED',
 ]);
 
+export interface MarketplacePurchaseReviewSnapshot {
+  requestId: string | null;
+  origin: 'DEFEKTA' | 'MARKETPLACE';
+  requirements: Array<{
+    medicineId: string;
+    medicineName: string;
+    medicineSku: string;
+    baseUnit: string;
+    requestedBaseQty: number;
+  }>;
+  selections: Array<{
+    offerVersionId: string;
+    supplierId: string;
+    supplierName: string;
+    medicineId: string;
+    medicineName: string;
+    medicineSku: string;
+    baseUnit: string;
+    packageLabel: string;
+    unitsPerPack: number;
+    quantityPacks: number;
+    orderedBaseQty: number;
+    pricePerPack: number;
+    subtotal: number;
+    validUntil: string;
+  }>;
+  subtotal: number;
+}
+
 // ============================================================================
 // 2. DOMAIN TABLES (US-01: AUTH, RBAC, & SIPA)
 // ============================================================================
@@ -691,9 +720,26 @@ export const purchaseOrderItems = pgTable(
       precision: 14,
       scale: 4,
     }),
+    marketplaceRequirementId: uuid('marketplace_requirement_id')
+      .references(() => marketplacePurchaseRequestRequirements.id, { onDelete: 'restrict' }),
+    offerVersionId: uuid('offer_version_id')
+      .references(() => supplierOfferVersions.id, { onDelete: 'restrict' }),
+    quantityPacks: integer('quantity_packs'),
+    packageLabel: varchar('package_label', { length: 32 }),
+    unitsPerPack: integer('units_per_pack'),
+    pricePerPack: integer('price_per_pack'),
   },
   (table) => [
     check('chk_ordered_base_qty_positive', sql`${table.orderedBaseQty} > 0`),
+    check('chk_purchase_order_marketplace_snapshot', sql`
+      (${table.marketplaceRequirementId} IS NULL AND ${table.offerVersionId} IS NULL AND
+        ${table.quantityPacks} IS NULL AND ${table.packageLabel} IS NULL AND
+        ${table.unitsPerPack} IS NULL AND ${table.pricePerPack} IS NULL) OR
+      (${table.marketplaceRequirementId} IS NOT NULL AND ${table.offerVersionId} IS NOT NULL AND
+        ${table.quantityPacks} IS NOT NULL AND ${table.quantityPacks} > 0 AND
+        ${table.packageLabel} IS NOT NULL AND ${table.unitsPerPack} IS NOT NULL AND
+        ${table.unitsPerPack} > 0 AND ${table.pricePerPack} IS NOT NULL AND ${table.pricePerPack} >= 0)
+    `),
   ],
 );
 
@@ -855,6 +901,158 @@ export const purchaseOrderItemsRelations = relations(
   }),
 );
 
+export const marketplacePurchaseRequests = pgTable(
+  'marketplace_purchase_requests',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    pharmacistId: uuid('pharmacist_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    origin: varchar('origin', { length: 16 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check('chk_marketplace_purchase_request_origin', sql`${table.origin} in ('DEFEKTA', 'MARKETPLACE')`),
+    index('idx_marketplace_purchase_requests_created').on(table.createdAt),
+  ],
+);
+
+export const marketplacePurchaseRequestRequirements = pgTable(
+  'marketplace_purchase_request_requirements',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => marketplacePurchaseRequests.id, { onDelete: 'cascade' }),
+    medicineId: uuid('medicine_id')
+      .notNull()
+      .references(() => medicines.id, { onDelete: 'restrict' }),
+    baseUnit: varchar('base_unit', { length: 32 }).notNull(),
+    requestedBaseQty: integer('requested_base_qty').notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_marketplace_purchase_requirement_medicine').on(table.requestId, table.medicineId),
+    check('chk_marketplace_purchase_requirement_qty', sql`${table.requestedBaseQty} > 0`),
+  ],
+);
+
+export const marketplacePurchaseReviews = pgTable(
+  'marketplace_purchase_reviews',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    pharmacistId: uuid('pharmacist_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    requestId: uuid('request_id')
+      .references(() => marketplacePurchaseRequests.id, { onDelete: 'restrict' }),
+    requestHash: varchar('request_hash', { length: 64 }).notNull(),
+    snapshot: jsonb('snapshot').$type<MarketplacePurchaseReviewSnapshot>().notNull(),
+    state: varchar('state', { length: 16 }).notNull().default('PENDING'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+  },
+  (table) => [
+    check('chk_marketplace_purchase_review_state', sql`${table.state} in ('PENDING', 'CONFIRMED')`),
+    index('idx_marketplace_purchase_reviews_request').on(table.requestId, table.createdAt),
+  ],
+);
+
+export const marketplacePurchaseIssueAttempts = pgTable(
+  'marketplace_purchase_issue_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => marketplacePurchaseRequests.id, { onDelete: 'cascade' }),
+    reviewId: uuid('review_id')
+      .notNull()
+      .references(() => marketplacePurchaseReviews.id, { onDelete: 'restrict' }),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull().unique(),
+    requestHash: varchar('request_hash', { length: 64 }).notNull(),
+    state: varchar('state', { length: 16 }).notNull().default('IN_PROGRESS'),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('uq_marketplace_issue_attempt_review').on(table.reviewId),
+    check('chk_marketplace_issue_attempt_state', sql`${table.state} in ('IN_PROGRESS', 'COMPLETED')`),
+    index('idx_marketplace_issue_attempt_request').on(table.requestId, table.createdAt),
+  ],
+);
+
+export const marketplacePurchaseRequestGroups = pgTable(
+  'marketplace_purchase_request_groups',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => marketplacePurchaseRequests.id, { onDelete: 'cascade' }),
+    supplierId: uuid('supplier_id')
+      .notNull()
+      .references(() => suppliers.id, { onDelete: 'restrict' }),
+    purchaseOrderId: uuid('purchase_order_id')
+      .references(() => purchaseOrders.id, { onDelete: 'restrict' }),
+    issueStatus: varchar('issue_status', { length: 24 }).notNull(),
+    issueCode: varchar('issue_code', { length: 64 }),
+    issueDetails: jsonb('issue_details').$type<Record<string, unknown> | null>(),
+    selectionSnapshot: jsonb('selection_snapshot')
+      .$type<MarketplacePurchaseReviewSnapshot['selections']>()
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_marketplace_purchase_request_supplier').on(table.requestId, table.supplierId),
+    uniqueIndex('uq_marketplace_purchase_group_purchase_order').on(table.purchaseOrderId),
+    check('chk_marketplace_purchase_group_issue_status', sql`${table.issueStatus} in ('ISSUING', 'ISSUED', 'REVIEW_REQUIRED', 'ISSUE_FAILED')`),
+    check('chk_marketplace_purchase_group_issue_result', sql`
+      (${table.issueStatus} = 'ISSUED' AND ${table.purchaseOrderId} IS NOT NULL AND ${table.issueCode} IS NULL) OR
+      (${table.issueStatus} = 'ISSUING' AND ${table.purchaseOrderId} IS NULL AND ${table.issueCode} IS NULL) OR
+      (${table.issueStatus} in ('REVIEW_REQUIRED', 'ISSUE_FAILED') AND ${table.purchaseOrderId} IS NULL AND ${table.issueCode} IS NOT NULL)
+    `),
+    index('idx_marketplace_purchase_groups_request').on(table.requestId),
+  ],
+);
+
+export const marketplacePurchaseEmailAttempts = pgTable(
+  'marketplace_purchase_email_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    purchaseOrderId: uuid('purchase_order_id')
+      .notNull()
+      .references(() => purchaseOrders.id, { onDelete: 'cascade' }),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
+    requestHash: varchar('request_hash', { length: 64 }).notNull(),
+    status: varchar('status', { length: 24 }).notNull().default('IN_PROGRESS'),
+    issueCode: varchar('issue_code', { length: 64 }),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('uq_marketplace_purchase_email_key').on(table.purchaseOrderId, table.idempotencyKey),
+    uniqueIndex('uq_marketplace_purchase_email_in_progress')
+      .on(table.purchaseOrderId)
+      .where(sql`${table.status} = 'IN_PROGRESS'`),
+    check('chk_marketplace_purchase_email_status', sql`${table.status} in ('IN_PROGRESS', 'SENT', 'FAILED', 'DELIVERY_UNKNOWN')`),
+    index('idx_marketplace_purchase_email_latest').on(table.purchaseOrderId, table.createdAt),
+  ],
+);
+
 // ============================================================================
 // 8. INFERRED TYPESCRIPT TYPES FOR ZERO-HALLUCINATION GROUNDING
 // ============================================================================
@@ -881,3 +1079,7 @@ export type SaleItemBatchAllocationRow =
   typeof saleItemBatchAllocations.$inferSelect;
 export type PurchaseOrderRow = typeof purchaseOrders.$inferSelect;
 export type PurchaseOrderItemRow = typeof purchaseOrderItems.$inferSelect;
+export type MarketplacePurchaseRequestRow = typeof marketplacePurchaseRequests.$inferSelect;
+export type MarketplacePurchaseRequirementRow = typeof marketplacePurchaseRequestRequirements.$inferSelect;
+export type MarketplacePurchaseReviewRow = typeof marketplacePurchaseReviews.$inferSelect;
+export type MarketplacePurchaseRequestGroupRow = typeof marketplacePurchaseRequestGroups.$inferSelect;

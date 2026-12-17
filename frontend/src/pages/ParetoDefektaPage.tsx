@@ -5,10 +5,13 @@ import type {
   DefektaItemDto,
   ParetoClass,
   ParetoItemAnalyticsDto,
+  MarketplacePurchaseRequestDto,
   SupplierDto,
 } from '@shared/api-contracts';
 import {
   analyticsApi,
+  ApiError,
+  marketplaceApi,
   procurementApi,
   suppliersApi,
   type PurchaseOrderDto,
@@ -185,8 +188,11 @@ export function ParetoDefektaPage({
   const [issuing, setIssuing] = useState(false);
   const issuingRef = useRef(false);
   const [orders, setOrders] = useState<PurchaseOrderDto[]>([]);
+  const [marketplaceRequests, setMarketplaceRequests] = useState<MarketplacePurchaseRequestDto[]>([]);
+  const [marketplaceOrdersReload, setMarketplaceOrdersReload] = useState(0);
   const [ordersError, setOrdersError] = useState('');
   const [retryingEmail, setRetryingEmail] = useState<string | null>(null);
+  const emailRetryKeysRef = useRef<Record<string, string>>({});
   const [groupResults, setGroupResults] = useState<GroupSubmitResult[]>([]);
 
   const canIssue = user?.role === 'PHARMACIST' && Boolean(user.isSipaActive) && !worst;
@@ -280,10 +286,15 @@ export function ParetoDefektaPage({
   useEffect(() => {
     let cancelled = false;
     setOrdersError('');
-    procurementApi
-      .listPurchaseOrders({ limit: 20 })
-      .then((result) => {
-        if (!cancelled) setOrders(result.items);
+    Promise.all([
+      procurementApi.listPurchaseOrders({ limit: 20 }),
+      marketplaceApi.listPurchaseRequests(),
+    ])
+      .then(([ordersResult, requestsResult]) => {
+        if (!cancelled) {
+          setOrders(ordersResult.items);
+          setMarketplaceRequests(requestsResult);
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -295,7 +306,7 @@ export function ParetoDefektaPage({
     return () => {
       cancelled = true;
     };
-  }, [defektaReload]);
+  }, [defektaReload, marketplaceOrdersReload]);
 
   // Effect 4: Pencarian PBF di dialog tinjauan
   useEffect(() => {
@@ -518,6 +529,36 @@ export function ParetoDefektaPage({
       toast.error(
         `Kirim ulang email gagal. ${errorText(error)} Pesanan tetap tersimpan; coba lagi.`,
       );
+    } finally {
+      setRetryingEmail(null);
+    }
+  };
+
+  const resendMarketplaceEmail = async (orderId: string, spNumber: string) => {
+    if (!canIssue || retryingEmail) return;
+    const idempotencyKey = emailRetryKeysRef.current[orderId]
+      ?? `marketplace-email-retry-${createAttemptUuid()}`;
+    emailRetryKeysRef.current[orderId] = idempotencyKey;
+    setRetryingEmail(orderId);
+    try {
+      const updated = await procurementApi.retryEmail(orderId, idempotencyKey);
+      if (updated.emailDelivery?.status === 'SENT') {
+        toast.success(`Email ${spNumber} diterima server email.`);
+        delete emailRetryKeysRef.current[orderId];
+      } else if (updated.emailDelivery?.status === 'FAILED') {
+        toast.error(`Email ${spNumber} ditolak. Periksa alamat PBF sebelum mencoba ulang.`);
+        delete emailRetryKeysRef.current[orderId];
+      }
+      setMarketplaceOrdersReload((value) => value + 1);
+    } catch (error: unknown) {
+      if (error instanceof ApiError && error.errorCode === 'EMAIL_DELIVERY_UNCERTAIN') {
+        toast.error('Hasil email belum pasti. Periksa email terkirim dan konfirmasi PBF sebelum membuat percobaan lain.');
+        setMarketplaceOrdersReload((value) => value + 1);
+      } else if (error instanceof ApiError && error.errorCode === 'EMAIL_SEND_IN_PROGRESS') {
+        toast.info('Pengiriman email masih berjalan. Muat ulang status SP sebentar lagi.');
+      } else {
+        toast.error(`Kirim ulang email ${spNumber} gagal. ${errorText(error)} Gunakan kunci percobaan yang sama saat memeriksa ulang.`);
+      }
     } finally {
       setRetryingEmail(null);
     }
@@ -1047,8 +1088,75 @@ export function ParetoDefektaPage({
                     {ordersError}
                   </p>
                 )}
+                <h3 className="mt-4 text-sm font-semibold text-ink">Kebutuhan Marketplace PBF</h3>
+                <ul className="mt-2 divide-y divide-line rounded-panel border border-line bg-surface">
+                  {marketplaceRequests.map((request) => {
+                    const firstRemaining = request.requirements.find((item) => item.notOrderedBaseQty > 0);
+                    return (
+                      <li key={request.requestId} className="space-y-3 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <p className="font-semibold text-ink">Kebutuhan {request.origin === 'DEFEKTA' ? 'dari Defekta' : 'Marketplace'} · {request.state === 'ALL_ISSUED' ? 'semua dipesan' : request.state === 'PARTIALLY_ISSUED' ? 'sebagian dipesan' : 'belum dipesan'}</p>
+                            <p className="mt-1 text-sm text-ink-soft">{request.requirements.map((item) => `${item.medicineName}: ${formatNumberId(item.orderedBaseQty)} / ${formatNumberId(item.requestedBaseQty)} ${item.baseUnit} dipesan · ${formatNumberId(item.awaitingReceiptBaseQty)} menunggu faktur`).join(' · ')}</p>
+                            <p className="mt-1 text-xs tabular-nums text-ink-muted">{formatDateId(request.createdAt)}</p>
+                          </div>
+                          <span className="text-sm font-semibold text-ink">{request.groups.length} PBF</span>
+                        </div>
+                        <ul className="divide-y divide-line border-y border-line">
+                          {request.groups.map((group) => (
+                            <li key={group.supplierId} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                              <div className="min-w-0">
+                                <p className="break-words text-sm font-medium text-ink">{group.supplierName}{group.spNumber ? ` · ${group.spNumber}` : ''}</p>
+                                <p className="mt-0.5 text-xs text-ink-soft">
+                                  {group.issueStatus === 'ISSUED' ? 'SP terbit' : group.issueStatus === 'ISSUING' ? 'SP sedang diterbitkan' : group.issueStatus === 'REVIEW_REQUIRED' ? 'Perlu review penawaran' : 'Penerbitan SP gagal'} · {' '}
+                                  {group.emailStatus === 'SENT' ? 'email diterima server' : group.emailStatus === 'FAILED' ? 'email gagal' : group.emailStatus === 'DELIVERY_UNKNOWN' ? 'hasil email belum pasti' : group.emailStatus === 'SENDING' ? 'email sedang dikirim' : group.emailStatus === 'NOT_ATTEMPTED' ? 'email belum dicoba' : 'email tidak berlaku'}
+                                </p>
+                                {group.issue && <p className="mt-1 text-xs text-warn-ink">{group.issue.message}</p>}
+                                {group.emailIssue && <p className="mt-1 text-xs text-danger-ink">Kode {group.emailIssue.code}{group.emailIssue.retryable ? ', dapat dicoba ulang' : ', periksa status PBF sebelum mengirim ulang'}</p>}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm tabular-nums text-ink">{formatRupiah(group.subtotal)}</span>
+                                {group.emailStatus === 'FAILED' && group.purchaseOrderId && (
+                                  <button type="button" className={secondaryBtn} disabled={!canIssue || retryingEmail !== null} onClick={() => void resendMarketplaceEmail(group.purchaseOrderId!, group.spNumber ?? 'SP')}>
+                                    {retryingEmail === group.purchaseOrderId ? 'Mengirim email…' : 'Kirim ulang email SP'}
+                                  </button>
+                                )}
+                              </div>
+                              <details className="w-full text-sm">
+                                <summary className="inline-flex min-h-8 cursor-pointer items-center font-semibold text-action underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">Lihat rincian SP</summary>
+                                <ul className="mt-2 divide-y divide-line border-y border-line">
+                                  {group.items.map((item) => (
+                                    <li key={`${item.offerVersionId}:${item.medicineId}`} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
+                                      <span>{item.medicineName} · {formatNumberId(item.orderedBaseQty)} {item.baseUnit}</span>
+                                      <span className="tabular-nums">{formatNumberId(item.quantityPacks)} {item.packageLabel} × {formatRupiah(item.pricePerPack)}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            </li>
+                          ))}
+                          {request.groups.length === 0 && <li className="py-3 text-sm text-ink-soft">Penerbitan sedang diproses. Muat ulang Pesanan terbaru untuk melihat hasil per PBF.</li>}
+                        </ul>
+                        {firstRemaining && (
+                          <button type="button" className={secondaryBtn} onClick={() => navigateTo(`/marketplace?${new URLSearchParams({
+                            origin: request.origin,
+                            requestId: request.requestId,
+                            medicineId: firstRemaining.medicineId,
+                            requestedBaseQty: String(firstRemaining.notOrderedBaseQty),
+                          })}`)}>
+                            Tinjau sisa {formatNumberId(firstRemaining.notOrderedBaseQty)} {firstRemaining.baseUnit}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                  {marketplaceRequests.length === 0 && !ordersError && (
+                    <li className="px-4 py-4 text-sm text-ink-muted">Belum ada kebutuhan Marketplace PBF yang diterbitkan.</li>
+                  )}
+                </ul>
+                <h3 className="mt-5 text-sm font-semibold text-ink">Pesanan manual</h3>
                 <ul className="mt-4 divide-y divide-line rounded-panel border border-line bg-surface">
-                  {orders.map((order) => (
+                  {orders.filter((order) => !order.marketplaceRequestId).map((order) => (
                     <li
                       key={order.id}
                       className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
@@ -1082,7 +1190,7 @@ export function ParetoDefektaPage({
                       </div>
                     </li>
                   ))}
-                  {orders.length === 0 && !ordersError && (
+                  {orders.every((order) => Boolean(order.marketplaceRequestId)) && !ordersError && (
                     <li className="px-4 py-8 text-center text-sm text-ink-muted">
                       Belum ada surat pesanan yang tercatat.
                     </li>

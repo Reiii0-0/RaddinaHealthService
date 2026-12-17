@@ -146,6 +146,13 @@ export const API_ROUTES = {
       `/api/v1/marketplace/offer-imports/${importId}/rows/${rowId}/mapping`,
     OFFERS: '/api/v1/marketplace/offers',
     VALIDATE_SELECTION: '/api/v1/marketplace/selections/validate',
+    PURCHASE_REQUESTS: '/api/v1/procurement/marketplace-requests',
+    REVIEW_PURCHASE_REQUEST: '/api/v1/procurement/marketplace-requests/review',
+    PURCHASE_REQUEST_REVIEW: (token: string) =>
+      `/api/v1/procurement/marketplace-requests/reviews/${encodeURIComponent(token)}`,
+    ISSUE_PURCHASE_REQUEST: '/api/v1/procurement/marketplace-requests/issue',
+    PURCHASE_REQUEST_DETAIL: (requestId: string) =>
+      `/api/v1/procurement/marketplace-requests/${requestId}`,
   },
   INVENTORY: {
     BATCHES: '/api/v1/inventory/batches',
@@ -584,6 +591,115 @@ export interface ValidateMarketplaceSelectionResponseDto {
     offerVersionId: string;
     message: string;
   }>;
+}
+
+export type MarketplacePurchaseReviewRequestDto =
+  | ValidateMarketplaceSelectionRequestDto
+  | {
+      requestId: string;
+      selections: ValidateMarketplaceSelectionRequestDto['selections'];
+    };
+
+export interface MarketplacePurchaseReviewItemDto {
+  medicineId: string;
+  medicineName: string;
+  medicineSku: string;
+  offerVersionId: string;
+  packageLabel: string;
+  unitsPerPack: number;
+  quantityPacks: number;
+  orderedBaseQty: number;
+  baseUnit: string;
+  pricePerPack: number;
+  subtotal: number;
+}
+
+export interface MarketplacePurchaseReviewDraftDto {
+  supplierId: string;
+  supplierName: string;
+  items: MarketplacePurchaseReviewItemDto[];
+  subtotal: number;
+}
+
+export interface MarketplacePurchaseReviewDto {
+  reviewToken: string;
+  requestId: string | null;
+  origin: 'DEFEKTA' | 'MARKETPLACE';
+  drafts: MarketplacePurchaseReviewDraftDto[];
+  subtotal: number;
+  shippingCost: null;
+}
+
+export type MarketplacePurchaseIssueStatus =
+  | 'ISSUING'
+  | 'ISSUED'
+  | 'REVIEW_REQUIRED'
+  | 'ISSUE_FAILED';
+export type MarketplacePurchaseEmailStatus =
+  | 'NOT_APPLICABLE'
+  | 'NOT_ATTEMPTED'
+  | 'SENDING'
+  | 'SENT'
+  | 'FAILED'
+  | 'DELIVERY_UNKNOWN';
+export type MarketplacePurchaseRequestState =
+  | 'NOT_ISSUED'
+  | 'PARTIALLY_ISSUED'
+  | 'ALL_ISSUED';
+
+export interface MarketplacePurchaseRequirementProgressDto {
+  medicineId: string;
+  medicineName: string;
+  medicineSku: string;
+  baseUnit: string;
+  requestedBaseQty: number;
+  orderedBaseQty: number;
+  notOrderedBaseQty: number;
+  receivedBaseQty: number;
+  awaitingReceiptBaseQty: number;
+}
+
+export interface MarketplacePurchaseGroupIssueDto {
+  code: string;
+  message: string;
+  retryable: boolean;
+  previousOfferVersionId?: string;
+  currentOfferVersionId?: string | null;
+  previousPricePerPack?: number;
+  currentPricePerPack?: number;
+}
+
+export interface MarketplacePurchaseRequestGroupDto {
+  supplierId: string;
+  supplierName: string;
+  issueStatus: MarketplacePurchaseIssueStatus;
+  purchaseOrderId: string | null;
+  spNumber: string | null;
+  emailStatus: MarketplacePurchaseEmailStatus;
+  issue: MarketplacePurchaseGroupIssueDto | null;
+  emailIssue: { code: string; retryable: boolean } | null;
+  subtotal: number;
+  items: MarketplacePurchaseReviewItemDto[];
+}
+
+export interface MarketplacePurchaseRequestDto {
+  requestId: string;
+  origin: 'DEFEKTA' | 'MARKETPLACE';
+  state: MarketplacePurchaseRequestState;
+  createdAt: string;
+  requirements: MarketplacePurchaseRequirementProgressDto[];
+  groups: MarketplacePurchaseRequestGroupDto[];
+}
+
+export interface IssueMarketplacePurchaseRequestRequestDto {
+  reviewToken: string;
+}
+
+export type IssueMarketplacePurchaseRequestResponseDto = MarketplacePurchaseRequestDto;
+
+export interface MarketplacePurchaseOrderEmailDeliveryDto {
+  status: MarketplacePurchaseEmailStatus;
+  issue: { code: string; retryable: boolean } | null;
 }
 
 export interface CreateInvoiceItemInputDto {
