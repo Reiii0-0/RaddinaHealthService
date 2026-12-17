@@ -2,10 +2,10 @@ import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { and, asc, count, eq } from 'drizzle-orm';
-import { API_ROUTES, MARKETPLACE_CSV_HEADERS, type MarketplacePurchaseReviewRequestDto, type PublishMarketplaceOfferImportRequestDto } from '@shared/api-contracts';
+import { API_ROUTES, MARKETPLACE_CSV_HEADERS, type CheckoutSaleRequestDto, type FefoItemPreviewDto, type MarketplacePurchaseReviewRequestDto, type PreviewFefoRequestDto, type PublishMarketplaceOfferImportRequestDto } from '@shared/api-contracts';
 import { AppModule } from '../src/app.module';
 import { db } from '../src/db';
-import { categories, invoiceReceiptAttempts, marketplacePurchaseEmailAttempts, marketplacePurchaseIssueAttempts, medicineBatches, medicineUomConversions, medicines, pbfInvoiceItems, pbfInvoices, purchaseOrderItems, purchaseOrders, stockCards, suppliers } from '../src/db/schema';
+import { categories, invoiceReceiptAttempts, marketplacePurchaseEmailAttempts, marketplacePurchaseIssueAttempts, medicineBatches, medicineUomConversions, medicines, pbfInvoiceItems, pbfInvoices, purchaseOrderItems, purchaseOrders, saleItems, salesTransactions, stockCards, suppliers } from '../src/db/schema';
 import { configureApp } from '../src/main';
 import { MailService } from '../src/modules/mail/mail.service';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
@@ -320,6 +320,64 @@ describe('Marketplace purchase orders and receipts', () => {
     ));
     expect(batchesA.reduce((total, batch) => total + batch.currentStock, 0)).toBe(6_000);
     expect(await db.select().from(pbfInvoices).where(eq(pbfInvoices.purchaseOrderId, groupA.purchaseOrderId))).toHaveLength(2);
+
+    const previewRequest: PreviewFefoRequestDto = {
+      pricingTier: 'REGULAR', items: [{ medicineId, uomUnitName: 'Kotak', qtyInUom: 1 }],
+    };
+    const previewResponse = await request(app.getHttpServer()).post(API_ROUTES.SALES.PREVIEW_FEFO)
+      .set('Authorization', `Bearer ${cashierToken}`).send(previewRequest).expect(200);
+    const [preview] = previewResponse.body as FefoItemPreviewDto[];
+    expect(preview).toMatchObject({ medicineId, uomUnitName: 'Kotak', qtyInUom: 1,
+      multiplierToBase: 100, requiredBaseQty: 100, totalAvailableActiveStock: 6_000,
+      isSufficient: true, shortageBaseQty: 0 });
+    expect(preview.allocations.reduce((total, allocation) => total + allocation.allocatedBaseQty, 0)).toBe(100);
+
+    const checkoutRequest: CheckoutSaleRequestDto = {
+      idempotencyKey: 'marketplace-pos-after-receipt', expectedTotal: preview.subtotal,
+      pricingTier: 'REGULAR', paymentMethod: 'CASH', amountPaid: preview.subtotal,
+      items: [{ medicineId, uomUnitName: 'Kotak', qtyInUom: 1,
+        expectedMultiplierToBase: preview.multiplierToBase,
+        expectedUnitSellingPrice: preview.unitSellingPrice }],
+    };
+    const checkout = await request(app.getHttpServer()).post(API_ROUTES.SALES.CHECKOUT)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .set('Idempotency-Key', checkoutRequest.idempotencyKey!)
+      .send(checkoutRequest).expect(201);
+    expect(checkout.body.items).toHaveLength(1);
+    expect(checkout.body.items[0]).toMatchObject({ medicineId, uomUnitName: 'Kotak',
+      qtyInUom: 1, multiplierToBase: 100, totalBaseQty: 100, subtotal: preview.subtotal });
+    const previewAllocations = preview.allocations
+      .map(({ batchId, allocatedBaseQty }) => [batchId, allocatedBaseQty])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0])));
+    const saleAllocations = (checkout.body.items[0].batchAllocations as Array<{
+      batchId: string; allocatedBaseQty: number;
+    }>).map(({ batchId, allocatedBaseQty }) => [batchId, allocatedBaseQty])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0])));
+    expect(saleAllocations).toEqual(previewAllocations);
+
+    const checkoutReplay = await request(app.getHttpServer()).post(API_ROUTES.SALES.CHECKOUT)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .set('Idempotency-Key', checkoutRequest.idempotencyKey!)
+      .send(checkoutRequest).expect(201);
+    expect(checkoutReplay.body).toMatchObject({ id: checkout.body.id, receiptNumber: checkout.body.receiptNumber });
+    const saleRows = await db.select().from(salesTransactions)
+      .where(eq(salesTransactions.receiptNumber, checkout.body.receiptNumber));
+    expect(saleRows).toHaveLength(1);
+    const saleLines = await db.select().from(saleItems).where(eq(saleItems.saleId, checkout.body.id));
+    expect(saleLines).toHaveLength(1);
+    const saleCards = await db.select().from(stockCards).where(eq(stockCards.referenceId, checkout.body.receiptNumber));
+    expect(saleCards).toHaveLength(1);
+    expect(saleCards[0]).toMatchObject({ movementType: 'OUT_SALE', medicineId, qtyChange: -100 });
+
+    const batchesAfterSale = await db.select().from(medicineBatches).where(and(
+      eq(medicineBatches.medicineId, medicineId), eq(medicineBatches.supplierId, supplierAId),
+    ));
+    expect(batchesAfterSale.reduce((total, batch) => total + batch.currentStock, 0)).toBe(5_900);
+    const requestAfterSale = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(issued.body.requestId))
+      .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+    expect(requestAfterSale.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierBId))
+      .toMatchObject({ receiptStatus: 'NOT_RECEIVED', items: [{ receivedPacks: 0, remainingPacks: 40 }] });
   });
 
   it('serializes competing receipts so only one can consume the final 60 packs', async () => {

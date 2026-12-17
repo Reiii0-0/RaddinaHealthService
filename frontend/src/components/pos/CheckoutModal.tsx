@@ -137,12 +137,15 @@ export function CheckoutModal({
   };
 
   useEffect(() => {
-    if (isOpen && !attempt) {
-      setAmountInput(String(totalAmount));
+    if (isOpen) {
       setSale(null);
       setError('');
     }
-  }, [isOpen, attempt, totalAmount]);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen && !attempt && !sale) setAmountInput(String(totalAmount));
+  }, [isOpen, attempt, totalAmount, sale]);
 
   const amountPaid = Number(amountInput);
   const validPayment = Number.isSafeInteger(amountPaid) && amountPaid >= totalAmount;
