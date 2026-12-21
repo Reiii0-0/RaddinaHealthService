@@ -9,7 +9,7 @@ import {
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import { DRIZZLE_DB, DrizzleDB } from '../../db';
+import { db as centralDb, DRIZZLE_DB, DrizzleDB } from '../../db';
 import type { JwtUserPayload } from '../../common';
 import {
   marketplacePurchaseIssueAttempts,
@@ -1201,51 +1201,71 @@ export class MarketplaceService {
   listReferenceSnapshot(query: MarketplaceReferenceSnapshotQueryDto): Promise<MarketplaceReferenceSnapshotResponseDto> {
     return this.db.transaction(async (tx) => {
       const demoKey = 'rhs-order-demo-v1';
-      const base = inArray(marketplaceReferenceSnapshotRows.snapshotKey, [FARMACARE_REFERENCE_SNAPSHOT_KEY, demoKey]);
-      const hasDemoRows = sql<boolean>`bool_or(${marketplaceReferenceSnapshotRows.snapshotKey} = ${demoKey})`;
-      const suppliers = await tx.select({
-        name: marketplaceReferenceSnapshotRows.supplierNameRaw,
-        rowCount: count(),
-        demo: hasDemoRows,
-      }).from(marketplaceReferenceSnapshotRows).where(base)
-        .groupBy(marketplaceReferenceSnapshotRows.supplierNameRaw)
-        .orderBy(desc(hasDemoRows), asc(marketplaceReferenceSnapshotRows.supplierNameRaw));
-      const pattern = query.q ? `%${query.q.replace(/[\\%_]/gu, '\\$&')}%` : undefined;
-      const where = and(
-        base,
-        pattern ? sql`(${marketplaceReferenceSnapshotRows.productNameRaw} ILIKE ${pattern} OR ${marketplaceReferenceSnapshotRows.supplierNameRaw} ILIKE ${pattern})` : undefined,
-        query.supplierName ? eq(marketplaceReferenceSnapshotRows.supplierNameRaw, query.supplierName) : undefined,
-        query.productName ? sql`lower(btrim(${marketplaceReferenceSnapshotRows.productNameRaw})) = lower(${query.productName})` : undefined,
-      );
-      const [summary] = await tx.select({ totalItems: count() }).from(marketplaceReferenceSnapshotRows).where(where);
-      const page = query.page ?? 1;
-      const limit = query.limit ?? 25;
-      const rows = await tx.select().from(marketplaceReferenceSnapshotRows).where(where)
-        .orderBy(sql`(${marketplaceReferenceSnapshotRows.snapshotKey} = ${demoKey}) DESC`, asc(marketplaceReferenceSnapshotRows.sourcePage), asc(marketplaceReferenceSnapshotRows.sourceRowId))
-        .limit(limit).offset((page - 1) * limit);
-      const demoOffers = rows.some((row) => row.snapshotKey === demoKey) ? await this.loadDirectoryOffers(tx) : [];
-      return {
-        snapshotKey: FARMACARE_REFERENCE_SNAPSHOT_KEY,
-        source: 'Farmacare',
-        capturedAt: '2026-12-21T00:00:00+07:00',
-        orderable: false,
-        suppliers,
-        items: rows.map(({ id: _id, snapshotKey, capturedAt: _capturedAt, ...row }) => {
-          if (snapshotKey !== demoKey) return row;
-          const match = demoOffers.find(({ offer, medicine }) => offer.supplierSku === row.sourceRowId
-            && offer.supplierName === row.supplierNameRaw && medicine.name === row.productNameRaw);
-          return { ...row, demo: true, activeOffer: match && {
-            medicineId: match.medicine.id, baseUnit: match.medicine.baseUnit, offer: match.offer,
-          } };
-        }),
-        meta: {
-          page,
-          limit,
-          totalItems: summary?.totalItems ?? 0,
-          totalPages: Math.ceil((summary?.totalItems ?? 0) / limit),
-        },
-      };
+      const localKeys = [FARMACARE_REFERENCE_SNAPSHOT_KEY, demoKey];
+      const [localRow] = await tx.select({ id: marketplaceReferenceSnapshotRows.id })
+        .from(marketplaceReferenceSnapshotRows)
+        .where(inArray(marketplaceReferenceSnapshotRows.snapshotKey, localKeys))
+        .limit(1);
+
+      // Share only reference rows. Demo offers and their orderable IDs belong to the active outlet.
+      if (!localRow) {
+        return centralDb.transaction((shared) =>
+          this.readReferenceSnapshot(shared, query, [FARMACARE_REFERENCE_SNAPSHOT_KEY]), READ_SNAPSHOT);
+      }
+      return this.readReferenceSnapshot(tx, query, localKeys);
     }, READ_SNAPSHOT);
+  }
+
+  private async readReferenceSnapshot(
+    tx: ImportReader,
+    query: MarketplaceReferenceSnapshotQueryDto,
+    snapshotKeys: string[],
+  ): Promise<MarketplaceReferenceSnapshotResponseDto> {
+    const demoKey = 'rhs-order-demo-v1';
+    const base = inArray(marketplaceReferenceSnapshotRows.snapshotKey, snapshotKeys);
+    const hasDemoRows = sql<boolean>`bool_or(${marketplaceReferenceSnapshotRows.snapshotKey} = ${demoKey})`;
+    const suppliers = await tx.select({
+      name: marketplaceReferenceSnapshotRows.supplierNameRaw,
+      rowCount: count(),
+      demo: hasDemoRows,
+    }).from(marketplaceReferenceSnapshotRows).where(base)
+      .groupBy(marketplaceReferenceSnapshotRows.supplierNameRaw)
+      .orderBy(desc(hasDemoRows), asc(marketplaceReferenceSnapshotRows.supplierNameRaw));
+    const pattern = query.q ? `%${query.q.replace(/[\\%_]/gu, '\\$&')}%` : undefined;
+    const where = and(
+      base,
+      pattern ? sql`(${marketplaceReferenceSnapshotRows.productNameRaw} ILIKE ${pattern} OR ${marketplaceReferenceSnapshotRows.supplierNameRaw} ILIKE ${pattern})` : undefined,
+      query.supplierName ? eq(marketplaceReferenceSnapshotRows.supplierNameRaw, query.supplierName) : undefined,
+      query.productName ? sql`lower(btrim(${marketplaceReferenceSnapshotRows.productNameRaw})) = lower(${query.productName})` : undefined,
+    );
+    const [summary] = await tx.select({ totalItems: count() }).from(marketplaceReferenceSnapshotRows).where(where);
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 25;
+    const rows = await tx.select().from(marketplaceReferenceSnapshotRows).where(where)
+      .orderBy(sql`(${marketplaceReferenceSnapshotRows.snapshotKey} = ${demoKey}) DESC`, asc(marketplaceReferenceSnapshotRows.sourcePage), asc(marketplaceReferenceSnapshotRows.sourceRowId))
+      .limit(limit).offset((page - 1) * limit);
+    const demoOffers = rows.some((row) => row.snapshotKey === demoKey) ? await this.loadDirectoryOffers(tx) : [];
+    return {
+      snapshotKey: FARMACARE_REFERENCE_SNAPSHOT_KEY,
+      source: 'Farmacare',
+      capturedAt: '2026-12-21T00:00:00+07:00',
+      orderable: false,
+      suppliers,
+      items: rows.map(({ id: _id, snapshotKey, capturedAt: _capturedAt, ...row }) => {
+        if (snapshotKey !== demoKey) return row;
+        const match = demoOffers.find(({ offer, medicine }) => offer.supplierSku === row.sourceRowId
+          && offer.supplierName === row.supplierNameRaw && medicine.name === row.productNameRaw);
+        return { ...row, demo: true, activeOffer: match && {
+          medicineId: match.medicine.id, baseUnit: match.medicine.baseUnit, offer: match.offer,
+        } };
+      }),
+      meta: {
+        page,
+        limit,
+        totalItems: summary?.totalItems ?? 0,
+        totalPages: Math.ceil((summary?.totalItems ?? 0) / limit),
+      },
+    };
   }
 
   private async loadDirectoryOffers(tx: ImportReader, supplierId?: string): Promise<DirectoryOffer[]> {
