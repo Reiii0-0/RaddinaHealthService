@@ -1,0 +1,63 @@
+.rhs-page-loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.rhs-page-loading--full {
+  position: static;
+  min-block-size: 100dvh;
+  background: var(--color-canvas);
+}
+
+.rhs-page-loading__indicator {
+  position: relative;
+  inline-size: min(7rem, 65%);
+  aspect-ratio: 234 / 223;
+  overflow: hidden;
+  animation: rhs-page-loading-appear 180ms var(--ease-out-strong) 150ms both;
+}
+
+.rhs-page-loading__emblem-base,
+.rhs-page-loading__emblem-fill {
+  position: absolute;
+  inset: 0;
+}
+
+.rhs-page-loading__logo {
+  /* The original PNG reserves its first 234 pixels for the emblem. */
+  inline-size: calc(769 / 234 * 100%);
+  max-inline-size: none;
+  block-size: auto;
+}
+
+.rhs-page-loading__emblem-base {
+  opacity: 0.35;
+}
+
+.rhs-page-loading__emblem-fill {
+  animation: rhs-page-loading-fill 1.35s linear 150ms infinite both;
+}
+
+@keyframes rhs-page-loading-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes rhs-page-loading-fill {
+  0% { clip-path: inset(100% 0 0); opacity: 1; }
+  68%, 80% { clip-path: inset(0); opacity: 1; }
+  100% { clip-path: inset(0); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rhs-page-loading__emblem-base {
+    opacity: 1;
+  }
+
+  .rhs-page-loading__emblem-fill {
+    display: none;
+  }
+}

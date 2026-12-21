@@ -12,6 +12,7 @@ import {
   IsUUID,
   Max,
   MaxLength,
+  Matches,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -29,6 +30,10 @@ const DRUG_CLASSIFICATIONS: DrugClassification[] = [
 const PARETO_CLASSES: ParetoClass[] = ['A', 'B', 'C'];
 
 export class UpdateMedicineDto {
+  @IsOptional()
+  @Matches(/^93\d{6}$/, { message: 'Pilih kode produk aktual dari hasil pencarian KFA.' })
+  kfaCode?: string | null;
+
   @IsOptional()
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({

@@ -39,6 +39,15 @@ export interface PurchaseOrderEmailPayload {
   }>;
 }
 
+export interface StaffInvitationEmailPayload {
+  email: string;
+  fullName: string;
+  role: 'PHARMACIST' | 'CASHIER';
+  pharmacyName: string;
+  invitationUrl: string;
+  expiresAt: Date;
+}
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -58,6 +67,37 @@ export class MailService {
       greetingTimeout: 10000,
       socketTimeout: 15000,
       auth: user && pass ? { user, pass } : undefined,
+    });
+  }
+
+  async sendStaffInvitationEmail(
+    invitation: StaffInvitationEmailPayload,
+  ): Promise<nodemailer.SentMessageInfo> {
+    const roleLabel = invitation.role === 'PHARMACIST' ? 'Apoteker' : 'Kasir';
+    const expiryLabel = invitation.expiresAt.toLocaleString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      dateStyle: 'long',
+      timeStyle: 'short',
+    });
+    const safeName = escapeHtml(invitation.fullName);
+    const safePharmacy = escapeHtml(invitation.pharmacyName);
+    const safeUrl = escapeHtml(invitation.invitationUrl);
+    const html = `
+      <main style="font-family:Arial,sans-serif;color:#1d342b;max-width:560px;margin:0 auto;line-height:1.55">
+        <h1 style="font-size:22px;margin-bottom:12px">Undangan akun Raddina</h1>
+        <p>Halo ${safeName},</p>
+        <p>Pemilik ${safePharmacy} mengundang Anda untuk bergabung sebagai ${roleLabel}.</p>
+        <p>Gunakan tautan ini untuk menetapkan kata sandi dan mengaktifkan akun. Tautan berlaku sampai ${escapeHtml(expiryLabel)} WIB.</p>
+        <p><a href="${safeUrl}" style="display:inline-block;background:#28533f;color:#fff;padding:12px 18px;text-decoration:none;border-radius:6px;font-weight:700">Terima undangan</a></p>
+        <p style="font-size:13px;color:#53645a">Jika Anda tidak mengenal apotek ini, abaikan email ini. Tautan undangan hanya dapat dipakai satu kali.</p>
+      </main>`;
+
+    return this.transporter.sendMail({
+      from: process.env.SMTP_FROM || 'apotek@raddinahealth.com',
+      to: invitation.email,
+      subject: `Undangan ${roleLabel} di ${invitation.pharmacyName}`,
+      text: `Halo ${invitation.fullName}. Pemilik ${invitation.pharmacyName} mengundang Anda sebagai ${roleLabel}. Buka ${invitation.invitationUrl} sebelum ${expiryLabel} WIB. Tautan ini hanya dapat dipakai satu kali.`,
+      html,
     });
   }
 

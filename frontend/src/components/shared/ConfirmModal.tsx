@@ -46,7 +46,7 @@ export function ConfirmModal({
       open={isOpen}
       onClose={onCancel}
       labelledBy="confirm-modal-title"
-      className="w-full max-w-md rounded-panel bg-surface p-0 text-ink"
+      className="w-full max-w-[480px] rounded-panel bg-surface p-0 text-ink"
       closeDisabled={isPending}
     >
       <div className="relative w-full p-5">
@@ -58,7 +58,7 @@ export function ConfirmModal({
           </div>
 
           <div className="min-w-0 flex-1">
-            <h2 id="confirm-modal-title" className="text-base font-semibold text-ink">
+            <h2 id="confirm-modal-title" className="text-lg font-semibold text-ink">
               {title}
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-ink-soft">{description}</p>

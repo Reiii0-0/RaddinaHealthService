@@ -4,7 +4,7 @@ import type { SaleDetailDto } from '@shared/api-contracts';
 import { salesApi } from '@/lib/api-client';
 import { formatDateId, formatRupiah } from '@/lib/formatters';
 import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
-import { SaleReceipt } from '@/components/pos/CheckoutModal';
+import { printSaleDocument, SaleInvoice, SaleReceipt } from '@/components/pos/CheckoutModal';
 
 export function RecentSales() {
   const [open, setOpen] = useState(false);
@@ -73,7 +73,7 @@ export function RecentSales() {
         open={open}
         onClose={() => setOpen(false)}
         labelledBy="sales-history-title"
-        className="w-[640px] rounded-panel bg-surface p-0 text-ink"
+        className={`${receipt ? 'w-[min(960px,calc(100vw-2rem))]' : 'w-[640px]'} rounded-panel bg-surface p-0 text-ink`}
       >
         <header className="flex items-center justify-between gap-3 border-b border-line p-5">
           <div>
@@ -81,7 +81,9 @@ export function RecentSales() {
               {receipt ? receipt.receiptNumber : 'Riwayat struk'}
             </h2>
             <p className="mt-1 text-sm text-ink-soft">
-              Periksa transaksi tercatat dan cetak salinan struk.
+              {receipt
+                ? 'Periksa rincian obat, lot, dan pembayaran.'
+                : 'Periksa transaksi tercatat dan buka faktur penjualan.'}
             </p>
           </div>
           <button
@@ -94,7 +96,7 @@ export function RecentSales() {
           </button>
         </header>
 
-        <div className="max-h-[65vh] overflow-y-auto bg-canvas p-5">
+        <div className="rhs-pos-receipt-content max-h-[65vh] overflow-y-auto bg-canvas p-5">
           {error && (
             <p role="alert" className="mb-4 rounded-control border border-danger bg-danger-soft p-3 text-sm text-danger-ink">
               {error}
@@ -105,7 +107,10 @@ export function RecentSales() {
               Memuat pembayaran...
             </p>
           ) : receipt ? (
-            <SaleReceipt sale={receipt} printable={open} />
+            <>
+              <SaleInvoice sale={receipt} printable={open} />
+              <SaleReceipt sale={receipt} printable={open} />
+            </>
           ) : (
             <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
               {sales.map((sale) => (
@@ -116,7 +121,7 @@ export function RecentSales() {
                     className="flex min-h-14 w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-hover"
                   >
                     <span>
-                      <span className="block font-mono text-sm font-semibold text-ink">
+                      <span className="block text-sm font-semibold text-ink [font-variant-numeric:tabular-nums] [overflow-wrap:anywhere]">
                         {sale.receiptNumber}
                       </span>
                       <span className="mt-0.5 block text-xs text-ink-soft">
@@ -150,14 +155,24 @@ export function RecentSales() {
             {receipt ? 'Kembali ke riwayat' : 'Muat ulang riwayat'}
           </button>
           {receipt && (
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex min-h-11 items-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-nav-ink hover:bg-action-hover"
-            >
-              <Printer className="h-4 w-4" />
-              <span>Cetak salinan</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => printSaleDocument('thermal')}
+                className="inline-flex min-h-11 items-center gap-2 rounded-control border border-line-input bg-surface px-4 py-2 text-sm font-semibold text-ink hover:bg-hover"
+              >
+                <Printer className="h-4 w-4" />
+                <span>Cetak struk 80 mm</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => printSaleDocument('invoice')}
+                className="inline-flex min-h-11 items-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-nav-ink hover:bg-action-hover"
+              >
+                <Printer className="h-4 w-4" />
+                <span>Cetak faktur</span>
+              </button>
+            </>
           )}
         </footer>
       </AccessibleDialog>

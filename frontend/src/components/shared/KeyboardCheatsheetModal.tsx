@@ -79,7 +79,7 @@ export const KeyboardCheatsheetModal: React.FC<KeyboardCheatsheetModalProps> = (
               <Keyboard className="h-4 w-4" />
             </div>
             <div>
-              <h2 id="keyboard-shortcuts-title" className="text-base font-semibold text-ink">
+              <h2 id="keyboard-shortcuts-title" className="text-lg font-semibold text-ink">
                 Pintasan papan ketik kasir
               </h2>
               <p className="text-xs text-ink-soft">
@@ -99,7 +99,7 @@ export const KeyboardCheatsheetModal: React.FC<KeyboardCheatsheetModalProps> = (
           </button>
         </div>
 
-        <div className="max-h-[70vh] divide-y divide-line overflow-y-auto px-6 py-4">
+        <div className="divide-y divide-line px-4 py-4 sm:px-6">
           {SHORTCUTS.map((sc) => (
             <div
               key={sc.key}
@@ -108,7 +108,7 @@ export const KeyboardCheatsheetModal: React.FC<KeyboardCheatsheetModalProps> = (
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-ink">{sc.action}</span>
-                  <span className="rounded border border-line bg-sunken px-1.5 py-0.5 text-[11px] font-medium text-ink-soft">
+                  <span className="text-xs font-medium text-ink-soft">
                     {sc.scope}
                   </span>
                 </div>

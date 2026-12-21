@@ -20,7 +20,7 @@ import {
   purchaseOrders,
   suppliers,
   users,
-} from '../../db/schema';
+} from '../../db/operational.schema';
 import { MailService, PurchaseOrderEmailPayload } from '../mail/mail.service';
 import { CreatePurchaseOrderDto } from './dto/create-purchase-order.dto';
 

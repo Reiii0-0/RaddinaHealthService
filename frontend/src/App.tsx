@@ -1,15 +1,20 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
 import { useAuthStore } from '@/stores/auth.store';
+import { OutletWorkspace } from '@/components/layout/OutletWorkspace';
+import { PageLoading } from '@/components/shared/PageLoading';
 import {
-  AppShell,
   getDefaultNavItemForRole,
   navigateTo,
+  normalizePathname,
   resolveAppRoute,
 } from '@/components/layout/AppShell';
 
 const LoginPage = lazy(() =>
   import('@/pages/LoginPage').then((module) => ({ default: module.LoginPage })),
+);
+const LandingPage = lazy(() =>
+  import('@/pages/LandingPage').then((module) => ({ default: module.LandingPage })),
 );
 const RegisterPage = lazy(() =>
   import('@/pages/RegisterPage').then((module) => ({ default: module.RegisterPage })),
@@ -17,20 +22,23 @@ const RegisterPage = lazy(() =>
 const MedicinesPage = lazy(() =>
   import('@/pages/MedicinesPage').then((module) => ({ default: module.MedicinesPage })),
 );
-const PbfInvoicesPage = lazy(() =>
-  import('@/pages/PbfInvoicesPage').then((module) => ({ default: module.PbfInvoicesPage })),
+const MarketplaceOffersPage = lazy(() =>
+  import('@/pages/MarketplaceOffersPage').then((module) => ({ default: module.MarketplaceOffersPage })),
 );
 const MarketplaceImportPage = lazy(() =>
   import('@/pages/MarketplaceImportPage').then((module) => ({ default: module.MarketplaceImportPage })),
 );
-const MarketplaceOffersPage = lazy(() =>
-  import('@/pages/MarketplaceOffersPage').then((module) => ({ default: module.MarketplaceOffersPage })),
+const PbfInvoicesPage = lazy(() =>
+  import('@/pages/PbfInvoicesPage').then((module) => ({ default: module.PbfInvoicesPage })),
 );
 const StockCardsPage = lazy(() =>
   import('@/pages/StockCardsPage').then((module) => ({ default: module.StockCardsPage })),
 );
 const PosCashierPage = lazy(() =>
   import('@/pages/PosCashierPage').then((module) => ({ default: module.PosCashierPage })),
+);
+const PrescriptionsPage = lazy(() =>
+  import('@/pages/PrescriptionsPage').then((module) => ({ default: module.PrescriptionsPage })),
 );
 const ParetoDefektaPage = lazy(() =>
   import('@/pages/ParetoDefektaPage').then((module) => ({ default: module.ParetoDefektaPage })),
@@ -41,6 +49,11 @@ const UsersSipaPage = lazy(() =>
 const FinancialReportsPage = lazy(() =>
   import('@/pages/FinancialReportsPage').then((module) => ({ default: module.FinancialReportsPage })),
 );
+const OutletOverviewPage = lazy(() =>
+  import('@/pages/OutletOverviewPage').then((module) => ({ default: module.OutletOverviewPage })),
+);
+
+const outletPickerPath = '/pilih-apotek';
 
 class PageBoundary extends React.Component<
   { children: React.ReactNode },
@@ -85,20 +98,21 @@ export default function App() {
   }, []);
 
   const route = resolveAppRoute(pathname);
+  const isOutletPickerRoute = normalizePathname(pathname) === outletPickerPath;
   const defaultNav = getDefaultNavItemForRole(user?.role);
 
   useEffect(() => {
     if (isAuthenticated && route.kind === 'auth') {
-      navigateTo(defaultNav.path, { replace: true });
+      navigateTo(user?.role === 'OWNER' ? outletPickerPath : defaultNav.path, { replace: true });
     }
-  }, [isAuthenticated, route.kind, defaultNav.path]);
+  }, [isAuthenticated, route.kind, defaultNav.path, user?.role]);
 
   const handleAuthSuccess = () => {
     const nextUser = useAuthStore.getState().user;
     const nextDefault = getDefaultNavItemForRole(nextUser?.role);
     const currentRoute = resolveAppRoute(window.location.pathname);
     if (currentRoute.kind === 'auth' || currentRoute.pathname === '/') {
-      navigateTo(nextDefault.path, { replace: true });
+      navigateTo(nextUser?.role === 'OWNER' ? outletPickerPath : nextDefault.path, { replace: true });
     }
   };
 
@@ -129,15 +143,11 @@ export default function App() {
       />
 
       <PageBoundary>
-        <Suspense
-          fallback={
-            <p role="status" className="p-6 text-sm text-ink-soft">
-              Memuat halaman...
-            </p>
-          }
-        >
+        <Suspense fallback={<PageLoading fullPage />}>
           {!isAuthenticated ? (
-            route.kind === 'auth' && route.view === 'register' ? (
+            route.kind === 'module' && route.pathname === '/' ? (
+              <LandingPage />
+            ) : route.kind === 'auth' && route.view === 'register' ? (
               <RegisterPage
                 onNavigateToLogin={() => navigateTo('/login')}
                 onRegisterSuccess={handleAuthSuccess}
@@ -149,8 +159,13 @@ export default function App() {
               />
             )
           ) : (
-            <AppShell activeModule={activeModule}>
-              {route.kind === 'not-found' && (
+            <OutletWorkspace
+              key={user?.id}
+              activeModule={activeModule}
+              defaultPath={defaultNav.path}
+              showOutletPicker={isOutletPickerRoute}
+            >
+              {route.kind === 'not-found' && !isOutletPickerRoute && (
                 <section
                   role="status"
                   className="mx-auto max-w-lg rounded-panel border border-line bg-surface p-6"
@@ -190,10 +205,11 @@ export default function App() {
               )}
 
               {isAllowed && resolvedModule === 'pos' && <PosCashierPage />}
+              {isAllowed && resolvedModule === 'dispensing' && <PrescriptionsPage key={user?.id} />}
               {isAllowed && resolvedModule === 'medicines' && <MedicinesPage />}
-              {isAllowed && resolvedModule === 'invoices' && <PbfInvoicesPage />}
               {isAllowed && resolvedModule === 'marketplace' && <MarketplaceOffersPage />}
               {isAllowed && resolvedModule === 'marketplace-imports' && <MarketplaceImportPage />}
+              {isAllowed && resolvedModule === 'invoices' && <PbfInvoicesPage />}
               {isAllowed && resolvedModule === 'stock-cards' && <StockCardsPage />}
               {isAllowed && resolvedModule === 'pareto-defekta' && (
                 <ParetoDefektaPage
@@ -203,7 +219,8 @@ export default function App() {
               )}
               {isAllowed && resolvedModule === 'users-sipa' && <UsersSipaPage />}
               {isAllowed && resolvedModule === 'financial-report' && <FinancialReportsPage />}
-            </AppShell>
+              {isAllowed && resolvedModule === 'outlet-overview' && <OutletOverviewPage />}
+            </OutletWorkspace>
           )}
         </Suspense>
       </PageBoundary>

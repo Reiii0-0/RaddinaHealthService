@@ -149,6 +149,7 @@ export function FileDropzone({
   };
 
   const includesPdf = acceptMimeTypes.includes('application/pdf');
+  const canUpload = selectedFile && !validateClientSide(selectedFile, bypassClientCheck);
 
   return (
     <div className={`space-y-3 ${className}`}>
@@ -248,8 +249,8 @@ export function FileDropzone({
               <button
                 type="button"
                 onClick={handleSubmitUpload}
-                disabled={isUploading || (Boolean(validationError) && !bypassClientCheck)}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-control bg-action px-3.5 py-1.5 text-xs font-semibold text-nav-ink hover:bg-action-hover active:bg-action-press disabled:opacity-50"
+                disabled={isUploading || !canUpload}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-control bg-action px-3.5 py-1.5 text-xs font-semibold text-nav-ink hover:bg-action-hover active:bg-action-press disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
                 <span>{isUploading ? 'Mengunggah berkas...' : submitButtonLabel}</span>

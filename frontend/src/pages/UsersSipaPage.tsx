@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Lock,
@@ -8,8 +8,8 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AuthUserDto, UserRole } from '@shared/api-contracts';
-import { usersApi } from '@/lib/api-client';
+import type { AuthUserDto, StaffRole, UserRole } from '@shared/api-contracts';
+import { outletsApi, usersApi } from '@/lib/api-client';
 import { formatDateId } from '@/lib/formatters';
 import { applyWorstCaseUsers, useWorstCaseMode } from '@/lib/worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
@@ -50,12 +50,16 @@ function roleLabel(role: UserRole): string {
 
 export function UsersSipaPage() {
   const currentUser = useAuthStore((s) => s.user);
+  const outletId = useAuthStore((s) => s.outletId);
   const updateUser = useAuthStore((s) => s.updateUser);
   const [isWorstCase] = useWorstCaseMode();
 
   const [users, setUsers] = useState<AuthUserDto[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [staffCreateError, setStaffCreateError] = useState('');
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [newStaffRole, setNewStaffRole] = useState<StaffRole>('CASHIER');
 
   const [selectedUser, setSelectedUser] = useState<AuthUserDto | null>(null);
   const [editRole, setEditRole] = useState<UserRole>('CASHIER');
@@ -70,6 +74,29 @@ export function UsersSipaPage() {
 
   const isOwner = currentUser?.role === 'OWNER';
   const jakartaTodayIso = getJakartaTodayIso();
+
+  async function createStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!outletId || creatingStaff) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setCreatingStaff(true);
+    setStaffCreateError('');
+    try {
+      const invitation = await outletsApi.inviteStaff(outletId, {
+        fullName: String(data.get('fullName') ?? '').trim(),
+        email: String(data.get('email') ?? '').trim(),
+        role: newStaffRole,
+      });
+      form.reset();
+      setNewStaffRole('CASHIER');
+      toast.success(`Undangan ${newStaffRole === 'PHARMACIST' ? 'apoteker' : 'kasir'} dikirim ke ${invitation.email}. Tautan berlaku 48 jam.`);
+    } catch (failure) {
+      setStaffCreateError(failure instanceof Error ? failure.message : 'Akun staf gagal dibuat. Coba lagi.');
+    } finally {
+      setCreatingStaff(false);
+    }
+  }
 
   const fetchUsers = async () => {
     if (!isOwner) return;
@@ -222,15 +249,14 @@ export function UsersSipaPage() {
         </p>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+      <header className="rhs-page-heading">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Pengguna &amp; SIPA</h1>
           <p className="mt-1 text-sm text-ink-soft">
-            Tata kelola peran staf dan verifikasi masa berlaku SIPA berbasis tanggal bisnis WIB (
+            Kelola peran staf dan masa berlaku SIPA. Tanggal bisnis WIB
             <span className="tabular-nums font-medium text-ink">
-              {formatDateId(jakartaTodayIso)}
+              {' '}{formatDateId(jakartaTodayIso)}
             </span>
-            )
           </p>
         </div>
 
@@ -243,12 +269,24 @@ export function UsersSipaPage() {
           <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin text-action' : ''}`} />
           <span>Segarkan pengguna</span>
         </button>
-      </div>
+      </header>
+
+      {outletId && <details className="rounded-panel border border-line bg-surface px-4 py-3">
+        <summary className="cursor-pointer font-semibold text-action">Undang staf ke apotek ini</summary>
+        <p className="mt-2 max-w-2xl text-sm text-ink-soft">Staf membuat kata sandinya sendiri melalui tautan email yang berlaku 48 jam. Apoteker dapat melengkapi nomor SIPA setelah menerima undangan.</p>
+        <form className="mt-3 flex flex-wrap items-end gap-3" onSubmit={createStaff}>
+          <label className="grid gap-1 text-sm">Nama lengkap<input name="fullName" className="min-h-11 rounded-control border border-line-input px-3" minLength={3} maxLength={255} required /></label>
+          <label className="grid gap-1 text-sm">Email<input type="email" name="email" className="min-h-11 rounded-control border border-line-input px-3" maxLength={255} required /></label>
+          <label className="grid gap-1 text-sm">Jenis akun<select name="role" value={newStaffRole} onChange={event => setNewStaffRole(event.currentTarget.value as StaffRole)} className="min-h-11 rounded-control border border-line-input bg-surface px-3"><option value="CASHIER">Kasir</option><option value="PHARMACIST">Apoteker</option></select></label>
+          <button type="submit" disabled={creatingStaff} className="min-h-11 rounded-control bg-action px-4 text-sm font-semibold text-nav-ink hover:bg-action-hover disabled:opacity-50">{creatingStaff ? 'Mengirim undangan…' : 'Kirim undangan email'}</button>
+          {staffCreateError && <p className="w-full text-sm text-danger-ink" role="alert">{staffCreateError}</p>}
+        </form>
+      </details>}
 
       {/* Tabel Pengguna */}
       <div className="overflow-hidden rounded-panel border border-line bg-surface">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-left text-xs">
+        <div className="rhs-table-scroll" role="region" aria-label="Daftar staf dan status SIPA" tabIndex={0}>
+          <table className="rhs-data-table w-full min-w-[720px] text-left">
             <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
               <tr className="h-10 text-xs font-semibold">
                 <th scope="col" className="px-4 py-2">Nama staf</th>
@@ -361,7 +399,7 @@ export function UsersSipaPage() {
                         <button
                           type="button"
                           onClick={() => handleOpenEditDrawer(u)}
-                          disabled={isWorstCase}
+                          disabled={isWorstCase || Boolean(outletId && u.role === 'OWNER')}
                           className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover active:bg-selected disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <UserCog className="h-3.5 w-3.5 text-action" />
@@ -387,19 +425,18 @@ export function UsersSipaPage() {
           className="w-full max-w-[500px] rounded-panel bg-surface p-0 text-ink"
         >
           <div className="flex max-h-[90vh] w-full flex-col bg-surface">
-            <div className="flex items-center justify-between border-b border-line px-6 py-4">
-              <div>
-                <h2 id="user-drawer-title" className="text-base font-semibold text-ink">
+            <div className="flex items-start justify-between gap-3 border-b border-line bg-sunken px-4 py-4 sm:px-6">
+              <div className="min-w-0">
+                <h2 id="user-drawer-title" className="text-lg font-semibold text-ink">
                   Ubah peran &amp; SIPA staf
                 </h2>
-                <p className="mt-0.5 font-mono text-xs text-ink-muted">
-                  {selectedUser.fullName} ({selectedUser.email})
-                </p>
+                <p className="mt-2 wrap-anywhere text-sm font-semibold text-ink">{selectedUser.fullName}</p>
+                <p className="wrap-anywhere text-xs text-ink-soft">{selectedUser.email}</p>
               </div>
               <button
                 type="button"
                 onClick={handleCloseEditDrawer}
-                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
                 aria-label="Tutup dialog ubah peran"
               >
                 <X className="h-4 w-4" />
@@ -408,7 +445,7 @@ export function UsersSipaPage() {
 
             <form
               onSubmit={handleSaveRole}
-              className="flex flex-1 flex-col justify-between space-y-5 overflow-y-auto p-6 text-xs text-ink"
+              className="flex min-h-0 flex-1 flex-col justify-between space-y-5 overflow-y-auto p-4 text-xs text-ink sm:p-6"
             >
               <div className="space-y-5">
                 {formError && (
@@ -442,7 +479,7 @@ export function UsersSipaPage() {
                         desc: 'Akses penuh seluruh modul, analitik pendapatan, dan manajemen staf',
                       },
                     ]
-                  ).map((option) => (
+                  ).filter(option => !outletId || option.value !== 'OWNER').map((option) => (
                     <label
                       key={option.value}
                       className={`flex cursor-pointer items-start gap-3 rounded-control border p-3 transition-colors ${

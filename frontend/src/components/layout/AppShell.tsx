@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  FileCheck2,
+  LayoutList,
   WalletCards,
   Keyboard,
   LogOut,
@@ -12,32 +14,36 @@ import {
   X,
   Package,
   ShoppingCart,
-  Store,
+  Truck,
   Users,
   Volume2,
   VolumeX,
-  Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi } from '@/lib/api-client';
+import { getRoleMeta } from '@/lib/formatters';
 import { useAuthStore } from '@/stores/auth.store';
+import { RaddinaMark } from '@/components/shared/RaddinaMark';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { WorstCaseBanner } from '@/components/shared/WorstCaseBanner';
 import { KeyboardCheatsheetModal } from '@/components/shared/KeyboardCheatsheetModal';
 import { posAudio } from '@/lib/audio-feedback';
 import { NotificationBell } from './NotificationBell';
-import { EditBioDialog } from './EditBioDialog';
-import { RaddinaMark } from '@/components/shared/RaddinaMark';
+import './AppShell.css';
+
+const brandUrl = `${import.meta.env.BASE_URL}brand/`;
 
 export type AppModuleKey =
   | 'pos'
+  | 'dispensing'
   | 'medicines'
-  | 'invoices'
   | 'marketplace'
   | 'marketplace-imports'
+  | 'invoices'
   | 'stock-cards'
   | 'pareto-defekta'
   | 'financial-report'
+  | 'outlet-overview'
   | 'users-sipa';
 
 export interface NavItemConfig {
@@ -59,6 +65,14 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     allowedRoles: ['OWNER', 'PHARMACIST', 'CASHIER'],
   },
   {
+    key: 'dispensing',
+    label: 'Tebus resep',
+    path: '/prescriptions',
+    aliases: ['/prescriptions'],
+    icon: FileCheck2,
+    allowedRoles: ['PHARMACIST'],
+  },
+  {
     key: 'medicines',
     label: 'Obat',
     path: '/medicines',
@@ -67,27 +81,19 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     allowedRoles: ['OWNER', 'PHARMACIST', 'CASHIER'],
   },
   {
+    key: 'marketplace',
+    label: 'Order Barang',
+    path: '/marketplace',
+    aliases: ['/marketplace'],
+    icon: Truck,
+    allowedRoles: ['OWNER', 'PHARMACIST'],
+  },
+  {
     key: 'invoices',
     label: 'Faktur masuk',
     path: '/invoices',
     aliases: ['/invoices', '/pbf-invoices'],
     icon: FileSpreadsheet,
-    allowedRoles: ['OWNER', 'PHARMACIST'],
-  },
-  {
-    key: 'marketplace',
-    label: 'Marketplace PBF',
-    path: '/marketplace',
-    aliases: [],
-    icon: Store,
-    allowedRoles: ['OWNER', 'PHARMACIST'],
-  },
-  {
-    key: 'marketplace-imports',
-    label: 'Impor penawaran PBF',
-    path: '/marketplace-imports',
-    aliases: ['/marketplace-imports', '/pbf-offer-imports'],
-    icon: Upload,
     allowedRoles: ['OWNER', 'PHARMACIST'],
   },
   {
@@ -105,6 +111,14 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     aliases: ['/pareto-defekta', '/pareto', '/defekta', '/procurement'],
     icon: BarChart3,
     allowedRoles: ['OWNER', 'PHARMACIST'],
+  },
+  {
+    key: 'outlet-overview',
+    label: 'Ringkasan apotek',
+    path: '/outlet-overview',
+    aliases: ['/outlet-overview'],
+    icon: LayoutList,
+    allowedRoles: ['OWNER'],
   },
   {
     key: 'financial-report',
@@ -147,6 +161,11 @@ export function resolveAppRoute(pathname: string): ResolvedAppRoute {
   }
   if (normalized === '/register') {
     return { kind: 'auth', view: 'register', pathname: normalized };
+  }
+
+  if (normalized === '/marketplace-imports') {
+    const item = APP_NAV_ITEMS.find((entry) => entry.key === 'marketplace');
+    if (item) return { kind: 'module', module: 'marketplace-imports', item, pathname: normalized };
   }
 
   const matchedItem = APP_NAV_ITEMS.find(
@@ -211,6 +230,7 @@ export interface AppShellProps {
   pageTitle?: string;
   pageDescription?: string;
   headerActions?: React.ReactNode;
+  workspaceToolbar?: React.ReactNode;
 }
 
 export function AppShell({
@@ -221,6 +241,7 @@ export function AppShell({
   pageTitle,
   pageDescription,
   headerActions,
+  workspaceToolbar,
 }: AppShellProps) {
   const user = useAuthStore((s) => s.user);
   const clearSession = useAuthStore((s) => s.clearSession);
@@ -229,6 +250,29 @@ export function AppShell({
     typeof window !== 'undefined' ? window.location.pathname : '/pos',
   );
   const [isKeyboardModalOpen, setIsKeyboardModalOpen] = useState<boolean>(false);
+  const [dismissedShortcutIntroFor, setDismissedShortcutIntroFor] = useState<string | null>(null);
+  const accountId = user?.id;
+
+  useEffect(() => {
+    if (!accountId || dismissedShortcutIntroFor === accountId || activeModule !== 'pos' || !window.matchMedia('(min-width: 48rem)').matches) return;
+    try {
+      if (window.localStorage.getItem(`rhs-shortcut-intro:${accountId}`)) return;
+    } catch {
+      // The guide remains usable with storage blocked.
+    }
+    setIsKeyboardModalOpen(true);
+  }, [accountId, activeModule, dismissedShortcutIntroFor]);
+
+  function closeKeyboardGuide() {
+    setIsKeyboardModalOpen(false);
+    if (!accountId) return;
+    setDismissedShortcutIntroFor(accountId);
+    try {
+      window.localStorage.setItem(`rhs-shortcut-intro:${accountId}`, 'seen');
+    } catch {
+      // The current session still remembers dismissal.
+    }
+  }
   const navigationRef = useRef<HTMLElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
@@ -268,8 +312,12 @@ export function AppShell({
         else if (!event.shiftKey && document.activeElement === controls.at(-1)) {event.preventDefault(); controls[0]?.focus();}
       }
     };
+    const desktop = window.matchMedia('(min-width: 48rem)');
+    const closeOnDesktop = () => { if (desktop.matches) setMenuOpen(false); };
+    desktop.addEventListener('change', closeOnDesktop);
     window.addEventListener('keydown', handleKey);
     return () => {
+      desktop.removeEventListener('change', closeOnDesktop);
       document.body.style.overflow = overflow;
       window.removeEventListener('keydown', handleKey);
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
@@ -319,7 +367,9 @@ export function AppShell({
 
   const isNavItemActive = (item: NavItemConfig): boolean => {
     if (activeModule) {
-      return activeModule === item.key || item.aliases.includes(String(activeModule));
+      return activeModule === item.key ||
+        (activeModule === 'marketplace-imports' && item.key === 'marketplace') ||
+        item.aliases.includes(String(activeModule));
     }
     return item.aliases.some(
       (alias) =>
@@ -358,7 +408,7 @@ export function AppShell({
     resolvedPath.startsWith('/pos/');
 
   return (
-    <div className="rhs-workspace min-h-screen bg-canvas text-ink">
+    <div className="rhs-workspace min-h-screen bg-canvas text-ink" data-sidebar-collapsed={isSidebarCollapsed}>
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-control focus:bg-surface focus:px-4 focus:py-3 focus:text-sm focus:font-semibold focus:text-ink"
@@ -367,18 +417,17 @@ export function AppShell({
       </a>
 
       <header className="fixed inset-x-0 top-0 z-30 flex h-[60px] items-center justify-between border-b border-white/15 bg-nav px-4 text-nav-ink md:hidden">
-        <span className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-nav-ink">
-          <span className="flex h-8 w-8 items-center justify-center rounded-control bg-nav-active text-nav-active-ink">
-            <RaddinaMark className="h-5 w-5" />
-          </span>
-          <span>Raddina Health</span>
-        </span>
-        <div className="flex items-center gap-1">
-          {user && <NotificationBell onNavigate={navigateTo} />}
+        <RaddinaMark
+          variant="reverse"
+          alt="Raddina Health Service"
+          className="h-auto w-[132px]"
+        />
+        <div className="flex items-center">
           <button
             type="button"
             aria-label={menuOpen ? 'Tutup navigasi' : 'Buka navigasi'}
             aria-expanded={menuOpen}
+            aria-controls="rhs-workspace-sidebar"
             onClick={() => setMenuOpen(!menuOpen)}
             className="pos-instant flex h-11 w-11 items-center justify-center rounded-control text-nav-ink hover:bg-white/10 focus-visible:outline-nav-ink"
           >
@@ -401,28 +450,29 @@ export function AppShell({
         role={menuOpen ? 'dialog' : undefined}
         aria-modal={menuOpen || undefined}
         aria-label="Navigasi apotek"
-        style={
-          {
-            '--rhs-sidebar-width-md': isSidebarCollapsed ? '72px' : '200px',
-            '--rhs-sidebar-width-lg': isSidebarCollapsed ? '72px' : '248px',
-          } as React.CSSProperties
-        }
-        className={`${menuOpen ? 'flex' : 'hidden'} fixed bottom-0 left-0 top-[60px] z-40 w-[248px] flex-col justify-between overflow-y-auto border-r border-white/15 bg-nav text-nav-ink md:top-0 md:flex md:w-[var(--rhs-sidebar-width-md)] lg:w-[var(--rhs-sidebar-width-lg)] transition-[width] duration-200 ease-out`}
+        id="rhs-workspace-sidebar"
+        className={`rhs-workspace-sidebar ${menuOpen ? 'flex' : 'hidden'} fixed bottom-0 left-0 top-[60px] z-40 w-[min(248px,100vw)] flex-col justify-between overflow-y-auto border-r border-white/15 bg-nav text-nav-ink md:top-0 md:flex`}
       >
         <div className={isSidebarCollapsed ? 'p-4 md:px-3' : 'p-4'}>
           <div
-            className={`hidden items-center border-b border-white/15 pb-5 md:flex ${
+            className={`hidden min-h-[64px] items-center border-b border-white/15 pb-4 md:flex ${
               isSidebarCollapsed ? 'flex-col justify-center gap-3' : 'justify-between gap-2'
             }`}
           >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-nav-active text-nav-active-ink">
-              <RaddinaMark className="h-5 w-5" />
-            </span>
-            {!isSidebarCollapsed && (
-              <div className="hidden min-w-0 flex-1 lg:block">
-                <div className="truncate text-sm font-semibold text-nav-ink">Raddina Health</div>
-                <div className="mt-0.5 text-xs text-nav-ink/75">Operasional apotek</div>
-              </div>
+            {isSidebarCollapsed ? (
+              <img
+                src={`${brandUrl}raddina-symbol-reverse.svg`}
+                width={64}
+                height={64}
+                alt="Raddina Health Service"
+                className="h-9 w-9 shrink-0"
+              />
+            ) : (
+              <RaddinaMark
+                variant="reverse"
+                alt="Raddina Health Service"
+                className="h-auto w-[144px] min-w-0 shrink"
+              />
             )}
             <button
               type="button"
@@ -443,7 +493,7 @@ export function AppShell({
 
           <nav
             id="rhs-primary-navigation"
-            className={`mt-3 space-y-1.5 ${isSidebarCollapsed ? 'md:mt-4' : ''}`}
+            className={`mt-4 space-y-1 ${isSidebarCollapsed ? 'md:mt-4' : ''}`}
             aria-label="Menu utama"
           >
             {visibleNavItems.map((item) => {
@@ -457,11 +507,11 @@ export function AppShell({
                   aria-current={active ? 'page' : undefined}
                   title={isSidebarCollapsed ? item.label : undefined}
                   onClick={() => handleSelectNav(item)}
-                  className={`pos-instant flex min-h-11 w-full items-center gap-3 rounded-control px-3 text-left text-sm font-semibold focus-visible:outline-nav-ink ${
+                  className={`pos-instant flex min-h-11 w-full items-center gap-3 rounded-control px-3 text-left text-sm font-medium focus-visible:outline-nav-ink ${
                     isSidebarCollapsed ? 'md:justify-center md:px-0' : ''
                   } ${
                     active
-                      ? 'bg-nav-active text-nav-active-ink'
+                      ? 'bg-nav-active font-semibold text-nav-active-ink'
                       : 'text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink'
                   }`}
                 >
@@ -473,38 +523,28 @@ export function AppShell({
           </nav>
         </div>
 
-        <div
-          className={`space-y-4 border-t border-white/15 p-4 ${
-            isSidebarCollapsed ? 'md:space-y-3 md:p-2' : ''
+        <footer
+          className={`space-y-3 border-t border-white/15 p-4 ${
+            isSidebarCollapsed ? 'md:p-2' : ''
           }`}
         >
           {user && (
-            <div className={`flex min-w-0 items-start gap-3 ${isSidebarCollapsed ? 'md:justify-center' : ''}`}>
+            <div className={`flex min-w-0 items-start gap-2.5 ${isSidebarCollapsed ? 'md:justify-center' : ''}`}>
               <span
                 aria-hidden={!isSidebarCollapsed}
                 role={isSidebarCollapsed ? 'img' : undefined}
-                aria-label={isSidebarCollapsed ? `${user.fullName}, ${user.role}` : undefined}
+                aria-label={isSidebarCollapsed ? `${user.fullName}, ${getRoleMeta(user.role).label}` : undefined}
                 title={isSidebarCollapsed ? user.fullName : undefined}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-nav-active text-xs font-bold tracking-wide text-nav-active-ink"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-nav-active text-xs font-bold tracking-wide text-nav-active-ink"
               >
                 {userInitials}
               </span>
-              <div className={`min-w-0 ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
-                <div className="mb-2 truncate text-sm font-semibold text-nav-ink" title={user.fullName}>
+              <div className={`min-w-0 flex-1 ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
+                <div className="text-sm font-semibold text-nav-ink [overflow-wrap:anywhere]">
                   {user.fullName}
                 </div>
-                {user.bio && <p className="mb-2 line-clamp-2 text-xs leading-5 text-nav-ink/80">{user.bio}</p>}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <StatusBadge
-                    kind="role"
-                    role={user.role}
-                    compact
-                    className={
-                      user.role === 'OWNER'
-                        ? '!border-nav-active !bg-nav-active !text-nav-active-ink'
-                        : '!border-transparent'
-                    }
-                  />
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <span className="text-xs text-nav-ink/85">{getRoleMeta(user.role).label}</span>
                   {user.role === 'PHARMACIST' && (
                     <StatusBadge
                       kind="sipa"
@@ -516,68 +556,62 @@ export function AppShell({
                     />
                   )}
                 </div>
-                <EditBioDialog />
               </div>
             </div>
           )}
 
-          <div className={`flex items-center justify-between gap-1 ${isSidebarCollapsed ? 'md:flex-col md:gap-2' : ''}`}>
-            <div className={`flex gap-1 ${isSidebarCollapsed ? 'md:flex-col' : ''}`}>
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={isMuted ? 'Aktifkan suara' : 'Bisukan suara'}
-                title={isSidebarCollapsed ? (isMuted ? 'Aktifkan suara' : 'Bisukan suara') : undefined}
-                className="flex h-11 w-11 items-center justify-center rounded-control text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink focus-visible:outline-nav-ink"
-              >
-                {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsKeyboardModalOpen(true)}
-                aria-label="Panduan pintasan"
-                title={isSidebarCollapsed ? 'Panduan pintasan' : undefined}
-                className="flex h-11 w-11 items-center justify-center rounded-control text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink focus-visible:outline-nav-ink"
-              >
-                <Keyboard className="h-4 w-4" />
-              </button>
-            </div>
-
+          <div className={`flex items-center gap-1 ${isSidebarCollapsed ? 'md:flex-col' : ''}`}>
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={isMuted ? 'Aktifkan suara' : 'Bisukan suara'}
+              title={isSidebarCollapsed ? (isMuted ? 'Aktifkan suara' : 'Bisukan suara') : undefined}
+              className="flex h-11 w-11 items-center justify-center rounded-control text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink focus-visible:outline-nav-ink"
+            >
+              {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsKeyboardModalOpen(true)}
+              aria-label="Panduan pintasan"
+              title={isSidebarCollapsed ? 'Panduan pintasan' : undefined}
+              className="flex h-11 w-11 items-center justify-center rounded-control text-nav-ink/90 hover:bg-white/10 hover:text-nav-ink focus-visible:outline-nav-ink"
+            >
+              <Keyboard className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={handleLogout}
               aria-label="Keluar"
               title={isSidebarCollapsed ? 'Keluar' : undefined}
-              className={`flex min-h-11 items-center gap-1.5 rounded-control border border-white/25 px-3 text-xs font-semibold text-nav-ink hover:bg-white/10 focus-visible:outline-nav-ink ${
-                isSidebarCollapsed ? 'md:w-11 md:justify-center md:px-0' : ''
+              className={`ml-auto flex min-h-11 items-center gap-1.5 rounded-control px-2 text-xs font-semibold text-nav-ink hover:bg-white/10 focus-visible:outline-nav-ink ${
+                isSidebarCollapsed ? 'md:ml-0 md:w-11 md:justify-center md:px-0' : ''
               }`}
             >
               <LogOut className="h-4 w-4" />
               <span className={isSidebarCollapsed ? 'md:hidden' : ''}>Keluar</span>
             </button>
           </div>
-        </div>
+        </footer>
       </aside>
 
-      <div
-        inert={menuOpen}
-        className={`min-w-0 transition-[margin] duration-200 ease-out ${
-          isSidebarCollapsed ? 'md:ml-[72px]' : 'md:ml-[200px] lg:ml-[248px]'
-        }`}
-      >
-        <div className="hidden justify-end px-4 pt-3 sm:px-6 md:flex lg:px-8">
-          {user && <NotificationBell onNavigate={navigateTo} />}
-        </div>
+      <div inert={menuOpen} className="rhs-workspace-content min-w-0">
         <div className="px-4 pt-3 empty:hidden sm:px-6">
           <WorstCaseBanner />
         </div>
         <main
           id="main-content"
           tabIndex={-1}
-          className={`min-w-0 p-4 sm:p-6 lg:p-8 ${isPosPage ? 'w-full' : 'mx-auto max-w-[1680px]'}`}
+          className={`rhs-workspace-main relative min-w-0 ${isPosPage ? 'w-full' : 'mx-auto max-w-[1680px]'}`}
         >
+          {user && (
+            <div className="rhs-workspace-alerts">
+              <NotificationBell onNavigate={navigateTo} />
+            </div>
+          )}
+          {workspaceToolbar && <div className="pe-14">{workspaceToolbar}</div>}
           {(pageTitle || headerActions) && (
-            <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+            <div className="rhs-page-heading mb-6 flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
                 {pageTitle && <h1 className="text-2xl font-semibold tracking-tight">{pageTitle}</h1>}
                 {pageDescription && (
@@ -592,7 +626,7 @@ export function AppShell({
       </div>
       <KeyboardCheatsheetModal
         isOpen={isKeyboardModalOpen}
-        onClose={() => setIsKeyboardModalOpen(false)}
+        onClose={closeKeyboardGuide}
       />
     </div>
   );

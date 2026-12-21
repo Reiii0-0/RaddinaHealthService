@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g fill="#C9A65C">
+    <g id="laurel">
+      <path d="M25 59C12 55 7 44 8 29" fill="none" stroke="#C9A65C" stroke-width="1.4" stroke-linecap="round"/>
+      <path d="M8 35C4 32 4 26 8 21C11 26 11 31 8 35ZM9 42C3 41 1 37 1 32C6 33 9 37 9 42ZM11 45C10 39 13 35 17 33C17 39 15 43 11 45ZM15 51C9 52 4 49 3 44C8 44 13 46 15 51ZM18 54C14 50 16 45 19 42C22 47 21 51 18 54ZM24 58C18 61 13 59 10 55C15 54 21 54 24 58Z"/>
+    </g>
+    <use href="#laurel" transform="translate(64 0) scale(-1 1)"/>
+  </g>
+  <path d="M32 43V53Q32 56 39 57V60H25V57Q32 56 32 53" fill="#F5F3E9" stroke="#F5F3E9" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M41 25V19C41 10 36 5 29 5C25 5 21 7 19 10C17 13 20 15 23 14C27 13 27 10 30 10C34 10 37 13 37 19V25Z" fill="#F5F3E9"/>
+  <circle cx="23.5" cy="9.6" r="1" fill="#064437"/>
+  <path d="m19 12.5-3 1.5" stroke="#C9A65C" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M36 43C36 47 25 45 25 50C25 54 37 52 40 55" fill="none" stroke="#F5F3E9" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M15 29H49C47 39 41 45 32 45C23 45 17 39 15 29Z" fill="#F5F3E9"/>
+  <path d="M15 25.5H49" stroke="#F5F3E9" stroke-width="3" stroke-linecap="round"/>
+  <path d="M32 34C29 33 29 30 32 29C35 30 35 33 32 34ZM33 35C34 32 37 32 38 35C37 38 34 38 33 35ZM32 36C35 37 35 40 32 41C29 40 29 37 32 36ZM31 35C30 38 27 38 26 35C27 32 30 32 31 35Z" fill="#064437"/>
+  <circle cx="32" cy="35" r="1.15" fill="#C9A65C"/>
+</svg>

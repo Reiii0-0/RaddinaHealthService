@@ -4,8 +4,11 @@ import {
   HttpCode,
   HttpStatus,
   Inject,
+  Param,
+  ParseUUIDPipe,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { and, asc, count, eq, gt, sql } from 'drizzle-orm';
@@ -14,6 +17,7 @@ import {
   ActiveAlertsResponseDto,
   BatchExpiryStatus,
   BatchStockItemDto,
+  API_ROUTES,
 } from '@shared/api-contracts';
 import { CurrentUser, JwtAuthGuard, JwtUserPayload, Roles, RolesGuard, SQL_JAKARTA_TODAY } from '../../common';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
@@ -25,6 +29,9 @@ import {
   users,
 } from '../../db/schema';
 import { MailService } from './mail.service';
+import { NotificationHistoryService } from './notification-history.service';
+import type { NotificationHistoryResponseDto } from '@shared/notification-history';
+import type { Request } from 'express';
 
 export interface NearExpiryDigestResponse {
   message: string;
@@ -33,22 +40,23 @@ export interface NearExpiryDigestResponse {
   batches: BatchStockItemDto[];
 }
 
-@Controller('api/v1/notifications')
+@Controller(API_ROUTES.NOTIFICATIONS.ACTIVE)
 @UseGuards(JwtAuthGuard)
 export class NotificationsController {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
     private readonly mailService: MailService,
+    private readonly notificationHistory: NotificationHistoryService,
   ) {}
 
   /**
-   * Returns current operational alerts derived from live records. This is a
-   * snapshot, not a persisted inbox: `activeCount` counts alert groups, not
-   * unread items.
+   * Reads current alerts from operational records and reconciles their
+   * occurrences into the user's history. `activeCount` counts alert groups.
    */
   @Get()
   async getActiveAlerts(
     @CurrentUser() user: JwtUserPayload,
+    @Req() request: Request & { activeOutletId?: string },
   ): Promise<ActiveAlertsResponseDto> {
     const activeStock = sql`(SELECT coalesce(sum(mb.current_stock), 0) FROM medicine_batches mb WHERE mb.medicine_id = ${medicines.id} AND mb.expiry_date > ${SQL_JAKARTA_TODAY})`;
 
@@ -196,7 +204,26 @@ export class NotificationsController {
       }
     }
 
+    await this.notificationHistory.reconcile(user.id, request.activeOutletId ?? null, items);
     return { activeCount: items.length, items };
+  }
+
+  @Get('history')
+  async getHistory(
+    @CurrentUser() user: JwtUserPayload,
+    @Req() request: Request & { activeOutletId?: string },
+  ): Promise<NotificationHistoryResponseDto> {
+    return this.notificationHistory.list(user.id, request.activeOutletId ?? null);
+  }
+
+  @Post('history/:id/read')
+  @HttpCode(HttpStatus.OK)
+  async markHistoryItemRead(
+    @CurrentUser() user: JwtUserPayload,
+    @Req() request: Request & { activeOutletId?: string },
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<{ id: string; readAt: string }> {
+    return this.notificationHistory.markRead(user.id, request.activeOutletId ?? null, id);
   }
 
   @Post('near-expiry-digest')

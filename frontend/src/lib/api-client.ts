@@ -24,6 +24,10 @@ import {
   type FefoItemPreviewDto,
   type LoginRequestDto,
   type MedicineSummaryDto,
+  type MarketplaceCatalogResponseDto,
+  type MarketplaceReferenceSnapshotQueryDto,
+  type MarketplaceReferenceSnapshotResponseDto,
+  type MarketplaceDirectoryQueryDto,
   type MarketplaceOfferImportDto,
   type MarketplaceOfferImportPreviewDto,
   type MarketplaceOfferImportRowStatus,
@@ -35,6 +39,8 @@ import {
   type IssueMarketplacePurchaseRequestResponseDto,
   type MarketplacePurchaseOrderEmailDeliveryDto,
   type MarketplacePublicationReviewDto,
+  type MarketplaceSupplierDirectoryResponseDto,
+  type OutletOverviewDto,
   type PaginatedResponse,
   type ParetoClass,
   type ParetoItemAnalyticsDto,
@@ -51,6 +57,7 @@ import {
   type ValidateMarketplaceSelectionRequestDto,
   type ValidateMarketplaceSelectionResponseDto,
 } from '@shared/api-contracts';
+import type { NotificationHistoryResponseDto } from '@shared/notification-history';
 import { isWorstCaseMode } from './worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
 
@@ -79,6 +86,7 @@ export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   params?: Record<string, string | number | boolean | null | undefined>;
   skipAuth?: boolean;
+  responseType?: 'blob';
   skipRefresh?: boolean;
 }
 
@@ -92,7 +100,6 @@ export interface CategoryDto {
 export interface PbfInvoiceItemDto {
   id: string;
   invoiceId?: string;
-  purchaseOrderItemId?: string | null;
   medicineId: string;
   medicineName?: string;
   medicineSku?: string;
@@ -113,7 +120,6 @@ export interface PbfInvoiceSummaryDto {
   id: string;
   invoiceNumber: string;
   supplierId: string;
-  purchaseOrderId?: string | null;
   supplierName?: string;
   supplierCode?: string;
   receivedByUserId?: string;
@@ -187,17 +193,6 @@ function extractMessageFromErrorPayload(status: number, payload: unknown): {
   details?: unknown;
 } {
   if (status === 413) {
-    if (payload && typeof payload === 'object') {
-      const obj = payload as Record<string, unknown>;
-      const suppliedMessage = typeof obj.message === 'string' ? obj.message.trim() : '';
-      if (suppliedMessage) {
-        return {
-          errorCode: typeof obj.errorCode === 'string' ? obj.errorCode : 'PAYLOAD_TOO_LARGE',
-          message: suppliedMessage,
-          details: obj.details ?? obj,
-        };
-      }
-    }
     return {
       errorCode: 'PAYLOAD_TOO_LARGE',
       message:
@@ -421,7 +416,7 @@ export async function apiRequest<TResponse = unknown>(
   path: string,
   options: ApiRequestOptions = {},
 ): Promise<TResponse> {
-  const { body, params, skipAuth = false, skipRefresh = false, headers, ...restInit } = options;
+  const { body, params, skipAuth = false, skipRefresh = false, headers, responseType, ...restInit } = options;
   if (isWorstCaseMode() && restInit.method && restInit.method !== 'GET' && !path.includes('/auth/') && path !== API_ROUTES.SALES.PREVIEW_FEFO) {
     throw new ApiError(403, 'Mode data ekstrem hanya untuk melihat tampilan. Kembali ke data normal sebelum menyimpan perubahan.', 'READ_ONLY_PREVIEW');
   }
@@ -444,6 +439,7 @@ export async function apiRequest<TResponse = unknown>(
       requestHeaders.set('Authorization', `Bearer ${token}`);
     }
   }
+  if (!skipAuth && authSnapshot.outletId) requestHeaders.set('X-RHS-Pharmacy', authSnapshot.outletId);
 
   const serializedBody: BodyInit | undefined =
     body === undefined
@@ -480,6 +476,8 @@ export async function apiRequest<TResponse = unknown>(
       }
     }
   }
+
+  if (response.ok && responseType === 'blob') return await response.blob() as TResponse;
 
   const contentType = response.headers.get('content-type') ?? '';
   const isJson = contentType.includes('application/json');
@@ -557,6 +555,18 @@ export const authApi = {
     apiClient.post<AuthTokenResponseDto | AuthUserDto>(API_ROUTES.AUTH.REGISTER, dto, {
       skipAuth: true,
     }),
+  getStaffInvitation: (token: string) =>
+    apiClient.get<import('@shared/api-contracts').StaffInvitationDetailsDto>(
+      API_ROUTES.AUTH.STAFF_INVITATION(token),
+      undefined,
+      { skipAuth: true },
+    ),
+  acceptStaffInvitation: (token: string, password: string) =>
+    apiClient.post<AuthTokenResponseDto>(
+      API_ROUTES.AUTH.ACCEPT_STAFF_INVITATION(token),
+      { password },
+      { skipAuth: true },
+    ),
   refresh: (refreshToken: string) =>
     apiClient.post<AuthTokenResponseDto>(
       API_ROUTES.AUTH.REFRESH,
@@ -565,8 +575,6 @@ export const authApi = {
     ),
   logout: () => apiClient.post<{ message?: string }>(API_ROUTES.AUTH.LOGOUT),
   me: () => apiClient.get<AuthUserDto>(API_ROUTES.AUTH.ME),
-  updateBio: (bio: string | null) =>
-    apiClient.patch<AuthUserDto>(API_ROUTES.AUTH.UPDATE_PROFILE, { bio }),
 };
 
 export const usersApi = {
@@ -578,6 +586,20 @@ export const usersApi = {
   },
   updateRoleSipa: (id: string, dto: UpdateUserRoleSipaRequestDto) =>
     apiClient.patch<AuthUserDto>(API_ROUTES.USERS.UPDATE_ROLE_SIPA(id), dto),
+};
+
+export const outletsApi = {
+  list: () => apiClient.get<import('@shared/api-contracts').OutletListDto>(API_ROUTES.OUTLETS.LIST),
+  overview: (params: { outletId?: string; dateFrom: string; dateTo: string }, signal: AbortSignal) =>
+    apiRequest<OutletOverviewDto>(API_ROUTES.OUTLETS.OVERVIEW, { params, signal }),
+  create: (name: string) => apiClient.post<{ id: string; name: string }>(API_ROUTES.OUTLETS.CREATE, { name }),
+  createStaff: (id: string, data: import('@shared/api-contracts').CreateOutletStaffDto) =>
+    apiClient.post<{ id: string }>(API_ROUTES.OUTLETS.CREATE_STAFF(id), data),
+  inviteStaff: (id: string, data: import('@shared/api-contracts').CreateStaffInvitationDto) =>
+    apiClient.post<import('@shared/api-contracts').StaffInvitationCreatedDto>(
+      API_ROUTES.OUTLETS.CREATE_STAFF_INVITATION(id),
+      data,
+    ),
 };
 
 export const categoriesApi = {
@@ -596,7 +618,6 @@ export const categoriesApi = {
 export interface MedicineFilterParams {
   search?: string;
   activeIngredient?: string;
-  isActive?: 'true';
   categoryId?: string;
   classification?: DrugClassification | '';
   paretoClass?: ParetoClass | '';
@@ -606,10 +627,10 @@ export interface MedicineFilterParams {
 }
 
 export const medicinesApi = {
-  list: async (params?: MedicineFilterParams, signal?: AbortSignal): Promise<PaginatedResponse<MedicineSummaryDto>> => {
+  list: async (params?: MedicineFilterParams): Promise<PaginatedResponse<MedicineSummaryDto>> => {
     const res = await apiClient.get<
       PaginatedResponse<MedicineSummaryDto> | MedicineSummaryDto[]
-    >(API_ROUTES.MEDICINES.LIST, params as Record<string, string | number | undefined>, { signal });
+    >(API_ROUTES.MEDICINES.LIST, params as Record<string, string | number | undefined>);
     return normalizePaginated(res, params?.page ?? 1, params?.limit ?? 20);
   },
   detail: (id: string, signal?: AbortSignal) =>
@@ -619,7 +640,9 @@ export const medicinesApi = {
   update: (id: string, dto: Partial<CreateMedicineRequestDto>) =>
     apiClient.patch<MedicineSummaryDto>(API_ROUTES.MEDICINES.UPDATE(id), dto),
   remove: (id: string) =>
-    apiClient.delete<{ message?: string; id?: string }>(API_ROUTES.MEDICINES.DELETE(id)),
+    apiClient.delete<{ id: string; mode: 'SOFT_DEACTIVATE' | 'HARD_DELETE' }>(
+      API_ROUTES.MEDICINES.DELETE(id),
+    ),
   uploadImage: (id: string, file: File) =>
     apiClient.upload<MedicineSummaryDto | { imagePath: string }>(
       API_ROUTES.MEDICINES.UPLOAD_IMAGE(id),
@@ -657,9 +680,11 @@ export const invoicesApi = {
   detail: (id: string) => apiClient.get<PbfInvoiceSummaryDto>(API_ROUTES.INVOICES.DETAIL(id)),
   create: (dto: CreatePbfInvoiceRequestDto) =>
     apiClient.post<PbfInvoiceSummaryDto>(API_ROUTES.INVOICES.CREATE, dto),
-  marketplaceReceiptContext: (purchaseOrderId: string) =>
+  marketplaceReceiptContext: (purchaseOrderId: string, signal?: AbortSignal) =>
     apiClient.get<MarketplacePurchaseOrderReceiptContextDto>(
       API_ROUTES.PROCUREMENT.PURCHASE_ORDER_RECEIPT_CONTEXT(purchaseOrderId),
+      undefined,
+      { signal },
     ),
   createMarketplaceReceipt: (
     purchaseOrderId: string,
@@ -682,6 +707,7 @@ export const invoicesApi = {
     const requestEpoch = authSnapshot.sessionEpoch;
     const expectedRefreshToken = authSnapshot.refreshToken;
     const requestHeaders = new Headers();
+    if (authSnapshot.outletId) requestHeaders.set('X-RHS-Pharmacy', authSnapshot.outletId);
     if (authSnapshot.accessToken) {
       requestHeaders.set('Authorization', `Bearer ${authSnapshot.accessToken}`);
     }
@@ -744,6 +770,24 @@ export const invoicesApi = {
 };
 
 export const marketplaceApi = {
+  listReferenceSnapshot: (params: MarketplaceReferenceSnapshotQueryDto, signal?: AbortSignal) =>
+    apiClient.get<MarketplaceReferenceSnapshotResponseDto>(
+      API_ROUTES.MARKETPLACE.REFERENCE_SNAPSHOT,
+      { ...params },
+      { signal },
+    ),
+  listSuppliers: (params: MarketplaceDirectoryQueryDto, signal?: AbortSignal) =>
+    apiClient.get<MarketplaceSupplierDirectoryResponseDto>(
+      API_ROUTES.MARKETPLACE.SUPPLIER_DIRECTORY,
+      { ...params },
+      { signal },
+    ),
+  listCatalog: (params: MarketplaceDirectoryQueryDto, signal?: AbortSignal) =>
+    apiClient.get<MarketplaceCatalogResponseDto>(
+      API_ROUTES.MARKETPLACE.CATALOG,
+      { ...params },
+      { signal },
+    ),
   uploadOfferImport: (supplierId: string, file: File) =>
     apiClient.upload<MarketplaceOfferImportDto>(
       API_ROUTES.MARKETPLACE.OFFER_IMPORTS,
@@ -800,18 +844,18 @@ export const marketplaceApi = {
       API_ROUTES.MARKETPLACE.REVIEW_PURCHASE_REQUEST,
       dto,
     ),
-  getPurchaseReview: (token: string) =>
-    apiClient.get<MarketplacePurchaseReviewDto>(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_REVIEW(token)),
+  getPurchaseReview: (token: string, signal?: AbortSignal) =>
+    apiClient.get<MarketplacePurchaseReviewDto>(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_REVIEW(token), undefined, { signal }),
   issuePurchaseRequest: (dto: IssueMarketplacePurchaseRequestRequestDto, idempotencyKey: string) =>
     apiClient.post<IssueMarketplacePurchaseRequestResponseDto>(
       API_ROUTES.MARKETPLACE.ISSUE_PURCHASE_REQUEST,
       dto,
       { headers: { 'Idempotency-Key': idempotencyKey } },
     ),
-  listPurchaseRequests: () =>
-    apiClient.get<MarketplacePurchaseRequestDto[]>(API_ROUTES.MARKETPLACE.PURCHASE_REQUESTS),
-  getPurchaseRequest: (requestId: string) =>
-    apiClient.get<MarketplacePurchaseRequestDto>(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(requestId)),
+  listPurchaseRequests: (signal?: AbortSignal) =>
+    apiClient.get<MarketplacePurchaseRequestDto[]>(API_ROUTES.MARKETPLACE.PURCHASE_REQUESTS, undefined, { signal }),
+  getPurchaseRequest: (requestId: string, signal?: AbortSignal) =>
+    apiClient.get<MarketplacePurchaseRequestDto>(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(requestId), undefined, { signal }),
 };
 
 export const inventoryApi = {
@@ -892,9 +936,11 @@ export const expensesApi = {
 };
 
 export const procurementApi = {
-  getDefekta: async () => {
+  getDefekta: async (signal?: AbortSignal) => {
     const res = await apiClient.get<DefektaItemDto[] | { items: DefektaItemDto[] }>(
       API_ROUTES.PROCUREMENT.DEFEKTA,
+      undefined,
+      { signal },
     );
     return Array.isArray(res) ? res : res.items ?? [];
   },
@@ -904,12 +950,11 @@ export const procurementApi = {
     >(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, params);
     return normalizePaginated(res, params?.page ?? 1, params?.limit ?? 20);
   },
-  retryEmail: (id: string, idempotencyKey?: string) =>
-    apiClient.post<PurchaseOrderDto>(
-      API_ROUTES.PROCUREMENT.RESEND_PURCHASE_ORDER(id),
-      {},
-      { headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined },
-    ),
+  retryEmail: (id: string, idempotencyKey?: string) => apiClient.post<PurchaseOrderDto>(
+    API_ROUTES.PROCUREMENT.RESEND_PURCHASE_ORDER(id),
+    {},
+    idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined,
+  ),
   createPurchaseOrder: (dto: CreatePurchaseOrderRequestDto) =>
     apiClient.post<PurchaseOrderDto>(API_ROUTES.PROCUREMENT.PURCHASE_ORDERS, {
       ...dto,
@@ -919,6 +964,9 @@ export const procurementApi = {
 
 export const notificationsApi = {
   active: () => apiClient.get<ActiveAlertsResponseDto>(API_ROUTES.NOTIFICATIONS.ACTIVE),
+  history: () => apiClient.get<NotificationHistoryResponseDto>(API_ROUTES.NOTIFICATIONS.HISTORY),
+  markRead: (id: string) =>
+    apiClient.post<{ id: string; readAt: string }>(API_ROUTES.NOTIFICATIONS.MARK_HISTORY_READ(id)),
   sendNearExpiryDigest: (body?: { recipientEmail?: string; thresholdDays?: number }) =>
     apiClient.post<{ sent?: boolean; message?: string; batchCount?: number }>(
       API_ROUTES.NOTIFICATIONS.NEAR_EXPIRY_DIGEST,

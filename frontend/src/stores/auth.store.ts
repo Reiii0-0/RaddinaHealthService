@@ -13,6 +13,9 @@ export interface AuthState {
   refreshToken: string | null;
   user: AuthUserDto | null;
   sessionEpoch: number;
+  outletId: string | null;
+  workspaceEpoch: number;
+  selectOutlet: (id: string | null) => void;
   setSession: (
     payload:
       | AuthTokenResponseDto
@@ -33,6 +36,14 @@ export const useAuthStore = create<AuthState>()(
       refreshToken: null,
       user: null,
       sessionEpoch: 0,
+      outletId: null,
+      workspaceEpoch: 0,
+
+      selectOutlet: (outletId) => {
+        if (get().outletId === outletId) return;
+        usePosCartStore.getState().clearCart();
+        set((state) => ({ outletId, workspaceEpoch: state.workspaceEpoch + 1 }));
+      },
 
       setSession: (payload, options) => {
         const current = get();
@@ -46,6 +57,7 @@ export const useAuthStore = create<AuthState>()(
           accessToken: payload.accessToken,
           refreshToken: payload.refreshToken,
           user: payload.user,
+          outletId: current.user?.id === payload.user.id ? current.outletId : null,
           sessionEpoch: options?.preserveEpoch ? current.sessionEpoch : current.sessionEpoch + 1,
         });
       },
@@ -60,6 +72,8 @@ export const useAuthStore = create<AuthState>()(
           accessToken: null,
           refreshToken: null,
           user: null,
+          outletId: null,
+          workspaceEpoch: current.workspaceEpoch + 1,
           sessionEpoch: current.sessionEpoch + 1,
         });
       },
@@ -76,6 +90,7 @@ export const useAuthStore = create<AuthState>()(
         accessToken: state.accessToken,
         refreshToken: state.refreshToken,
         user: state.user,
+        outletId: state.outletId,
       }),
     },
   ),

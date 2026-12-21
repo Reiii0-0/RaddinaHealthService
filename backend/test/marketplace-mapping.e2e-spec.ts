@@ -19,7 +19,7 @@ import {
   medicines,
   supplierProducts,
   suppliers,
-} from '../src/db/schema';
+} from '../src/db/operational.schema';
 import { configureApp } from '../src/main';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
 

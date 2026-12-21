@@ -11,8 +11,9 @@ import {
 } from '@nestjs/common';
 import { ParetoItemAnalyticsDto } from '@shared/api-contracts';
 import { FinancialReportDto } from '@shared/api-contracts';
-import { addJakartaDaysIso, JwtAuthGuard, Roles, RolesGuard, toJakartaDateIso } from '../../common';
+import { JwtAuthGuard, Roles, RolesGuard } from '../../common';
 import { AnalyticsService, ParetoRecalculateResponse } from './analytics.service';
+import { reportPeriod } from './report-period';
 
 @Controller('api/v1/analytics')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -33,18 +34,8 @@ export class AnalyticsController {
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
   ): Promise<FinancialReportDto> {
-    const end = dateTo ?? toJakartaDateIso();
-    const start = dateFrom ?? addJakartaDaysIso(-29);
-    this.validateReportDate(start, 'dateFrom');
-    this.validateReportDate(end, 'dateTo');
-    if (start > end) {
-      throw new BadRequestException('Rentang laporan keuangan tidak valid. Tanggal awal harus sama dengan atau sebelum tanggal akhir.');
-    }
-    const days = Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
-    if (days > 366) {
-      throw new BadRequestException('Rentang laporan keuangan maksimal 366 hari. Pilih periode yang lebih pendek.');
-    }
-    return this.analyticsService.getFinancialReport(start, end);
+    const period = reportPeriod(dateFrom, dateTo);
+    return this.analyticsService.getFinancialReport(period.dateFrom, period.dateTo);
   }
 
   @Post('pareto/recalculate')
@@ -66,9 +57,4 @@ export class AnalyticsController {
     return Number(value);
   }
 
-  private validateReportDate(value: string, field: string): void {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
-      throw new BadRequestException(`Filter laporan keuangan gagal. ${field} harus berupa tanggal YYYY-MM-DD yang sah.`);
-    }
-  }
 }

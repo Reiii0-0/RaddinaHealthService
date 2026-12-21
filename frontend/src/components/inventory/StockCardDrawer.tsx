@@ -1,3 +1,4 @@
+import { MedicinePhoto } from '@/components/inventory/MedicinePhoto';
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Box, Pill, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -177,7 +178,7 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
       <div className="flex h-full w-full flex-col bg-surface text-ink">
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0">
-            <h2 id="stock-drawer-title" className="break-words text-base font-semibold text-ink">
+            <h2 id="stock-drawer-title" className="break-words text-xl font-semibold tracking-tight text-ink">
               {medicine.name}
             </h2>
             <p className="mt-0.5 font-mono text-xs text-ink-muted">
@@ -187,7 +188,7 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
             aria-label="Tutup laci rincian obat"
           >
             <X className="h-4 w-4" />
@@ -220,7 +221,7 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
 
             <div className="shrink-0 text-right">
               <p className="text-[11px] text-ink-muted">Stok aktif</p>
-              <p className="tabular-nums text-sm font-bold text-ink">
+              <p className="tabular-nums text-lg font-bold text-ink">
                 {formatNumberId(medicine.totalActiveStockBaseUnit)} {medicine.baseUnit}
               </p>
               <p className="tabular-nums text-[11px] text-ink-muted">
@@ -543,7 +544,7 @@ export const StockCardDrawer: React.FC<StockCardDrawerProps> = ({
 
               {medicine.imagePath && (
                 <div className="rounded-control border border-line bg-canvas p-3 text-center">
-                  <img
+                  <MedicinePhoto
                     src={medicine.imagePath}
                     alt={medicine.name}
                     className="mx-auto max-h-48 rounded object-contain"

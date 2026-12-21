@@ -15,11 +15,13 @@ export const MAX_UPLOAD_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB (5.242.880 by
 export function createMulterDiskOptions(
   subfolder: 'medicines' | 'invoices',
 ): MulterOptions {
-  const destinationPath = resolve(process.env.UPLOAD_DIR || join(process.cwd(), 'uploads'), subfolder);
-
   return {
     storage: diskStorage({
-      destination: (_req, _file, cb) => {
+      destination: (req, _file, cb) => {
+        const outletId = (req as typeof req & { activeOutletId?: string }).activeOutletId;
+        const destinationPath = subfolder === 'medicines' && outletId
+          ? outletMedicinePhotos(outletId)
+          : resolve(process.env.UPLOAD_DIR || join(process.cwd(), 'uploads'), subfolder);
         try {
           fs.mkdirSync(destinationPath, { recursive: true });
           cb(null, destinationPath);
@@ -37,6 +39,10 @@ export function createMulterDiskOptions(
       fileSize: MAX_UPLOAD_FILE_SIZE_BYTES,
     },
   };
+}
+
+export function outletMedicinePhotos(outletId: string): string {
+  return resolve(process.env.UPLOAD_DIR || join(process.cwd(), 'uploads'), 'outlet-assets', outletId, 'medicines');
 }
 
 @Injectable()

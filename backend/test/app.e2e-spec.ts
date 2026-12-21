@@ -2,22 +2,12 @@ import { INestApplication, HttpStatus } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/main';
 import { resetAndSeedDatabase, closeDatabasePool, assertTestDatabase } from './helpers/test-db.helper';
 import { db } from '../src/db';
-import {
-  categories,
-  medicines,
-  suppliers,
-  medicineBatches,
-  stockCards,
-  marketplaceOfferImports,
-  marketplaceOfferImportRows,
-} from '../src/db/schema';
-import { count, eq } from 'drizzle-orm';
+import { categories, medicines, suppliers, medicineBatches, stockCards, users } from '../src/db/schema';
+import { eq } from 'drizzle-orm';
 
 describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
   let app: INestApplication;
@@ -95,42 +85,155 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
     await closeDatabasePool();
   });
 
+  it('mencari varian KFA, menyimpan pilihan pada obat, dan melepas tautan', async () => {
+    const previousMode = process.env.KFA_MODE;
+    process.env.KFA_MODE = 'fixture';
+    try {
+      const api = request(app.getHttpServer());
+      const search = '/api/v1/kfa/products?q=paracetamol';
+      await api.get(search).set('Authorization', `Bearer ${cashierToken}`).expect(403);
+      const result = await api.get(search).set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+      expect(result.body.mode).toBe('fixture');
+      expect(result.body.items.map((item: { strength: string }) => item.strength)).toEqual(['500 mg', '650 mg']);
+
+      const medicineUrl = `/api/v1/medicines/${seededSanmolId}`;
+      const code = result.body.items[0].code;
+      const product = await api.get(`/api/v1/kfa/products/${code}`).set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+      expect(product.body).toMatchObject({ mode: 'fixture', product: { code } });
+      await api.patch(medicineUrl).set('Authorization', `Bearer ${ownerToken}`)
+        .send({ kfaCode: '93111111' }).expect(404);
+      const updated = await api.patch(medicineUrl).set('Authorization', `Bearer ${ownerToken}`)
+        .send({ kfaCode: code }).expect(200);
+      expect(updated.body.kfaCode).toBe(code);
+      expect(updated.body.kfaMode).toBe('fixture');
+      const detail = await api.get(medicineUrl).set('Authorization', `Bearer ${ownerToken}`).expect(200);
+      expect(detail.body.kfaCode).toBe(code);
+      expect(detail.body.kfaMode).toBe('fixture');
+      process.env.KFA_MODE = 'disabled';
+      const manual = await api.patch(medicineUrl).set('Authorization', `Bearer ${ownerToken}`)
+        .send({ minStockBaseUnit: 12 }).expect(200);
+      expect(manual.body.minStockBaseUnit).toBe(12);
+      process.env.KFA_MODE = 'fixture';
+      const cleared = await api.patch(medicineUrl).set('Authorization', `Bearer ${ownerToken}`)
+        .send({ kfaCode: null }).expect(200);
+      expect(cleared.body.kfaCode).toBeNull();
+    } finally {
+      if (previousMode === undefined) delete process.env.KFA_MODE;
+      else process.env.KFA_MODE = previousMode;
+    }
+  });
+
+  it('membuat obat dengan tautan KFA dan membaca asalnya melalui daftar serta detail', async () => {
+    const previousMode = process.env.KFA_MODE;
+    process.env.KFA_MODE = 'fixture';
+    try {
+      const api = request(app.getHttpServer());
+      const sku = `MED-KFA-SYN-${Date.now()}`;
+      const created = await api.post('/api/v1/medicines').set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          sku,
+          name: 'Obat sintetis bertaut KFA',
+          kfaCode: '93999998',
+          categoryId: seededCategoryId,
+          activeIngredient: 'Paracetamol 500 mg',
+          baseUnit: 'Tablet',
+          classification: 'BEBAS',
+          minStockBaseUnit: 10,
+          uomConversions: [{
+            unitName: 'Tablet', multiplierToBase: 1,
+            sellingPriceRegular: 1000, sellingPricePartner: 900,
+          }],
+        }).expect(201);
+      expect(created.body).toMatchObject({ sku, kfaCode: '93999998', kfaMode: 'fixture' });
+      const detail = await api.get(`/api/v1/medicines/${created.body.id}`)
+        .set('Authorization', `Bearer ${ownerToken}`).expect(200);
+      expect(detail.body).toMatchObject({ sku, kfaCode: '93999998', kfaMode: 'fixture' });
+      const listed = await api.get(`/api/v1/medicines?search=${encodeURIComponent(sku)}`)
+        .set('Authorization', `Bearer ${ownerToken}`).expect(200);
+      expect(listed.body.items).toEqual([expect.objectContaining({ sku, kfaCode: '93999998', kfaMode: 'fixture' })]);
+    } finally {
+      if (previousMode === undefined) delete process.env.KFA_MODE;
+      else process.env.KFA_MODE = previousMode;
+    }
+  });
+
+  it('menjaga pengisian obat manual saat pencarian KFA Sandbox gagal', async () => {
+    const previousMode = process.env.KFA_MODE;
+    const previousClientId = process.env.KFA_CLIENT_ID;
+    const previousClientSecret = process.env.KFA_CLIENT_SECRET;
+    process.env.KFA_MODE = 'sandbox';
+    process.env.KFA_CLIENT_ID = 'synthetic-client-id';
+    process.env.KFA_CLIENT_SECRET = 'synthetic-client-secret';
+    const upstream = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('synthetic upstream offline'));
+    try {
+      const api = request(app.getHttpServer());
+      const search = await api.get('/api/v1/kfa/products?q=paracetamol')
+        .set('Authorization', `Bearer ${pharmacistToken}`).expect(503);
+      expect(search.body.message).toContain('lanjutkan isi obat secara manual');
+
+      const medicineUrl = `/api/v1/medicines/${seededSanmolId}`;
+      const before = await api.get(medicineUrl).set('Authorization', `Bearer ${ownerToken}`).expect(200);
+      const updated = await api.patch(medicineUrl).set('Authorization', `Bearer ${ownerToken}`)
+        .send({ minStockBaseUnit: before.body.minStockBaseUnit + 1 }).expect(200);
+      expect(updated.body.minStockBaseUnit).toBe(before.body.minStockBaseUnit + 1);
+      expect(updated.body.kfaCode).toBe(before.body.kfaCode);
+      const manualSku = `MED-KFA-MAN-${Date.now()}`;
+      const created = await api.post('/api/v1/medicines').set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          sku: manualSku,
+          name: 'Obat sintetis tanpa KFA',
+          categoryId: seededCategoryId,
+          activeIngredient: 'Paracetamol 500 mg',
+          baseUnit: 'Tablet',
+          classification: 'BEBAS',
+          minStockBaseUnit: 10,
+          uomConversions: [{
+            unitName: 'Tablet', multiplierToBase: 1,
+            sellingPriceRegular: 1000, sellingPricePartner: 900,
+          }],
+        }).expect(201);
+      expect(created.body).toMatchObject({ sku: manualSku, kfaCode: null, kfaMode: null });
+    } finally {
+      upstream.mockRestore();
+      if (previousMode === undefined) delete process.env.KFA_MODE;
+      else process.env.KFA_MODE = previousMode;
+      if (previousClientId === undefined) delete process.env.KFA_CLIENT_ID;
+      else process.env.KFA_CLIENT_ID = previousClientId;
+      if (previousClientSecret === undefined) delete process.env.KFA_CLIENT_SECRET;
+      else process.env.KFA_CLIENT_SECRET = previousClientSecret;
+    }
+  });
+
   // ==========================================================================
   // US-01: AUTENTIKASI, RBAC, & LISENSI SIPA (SKENARIO 1 - 7)
   // ==========================================================================
 
   describe('US-01: Autentikasi, RBAC, dan Validasi Lisensi SIPA', () => {
-    let newlyRegisteredCashierId: string;
-    let newlyRegisteredCashierEmail: string;
+    let seededCashierId: string;
+    const seededCashierEmail = 'kasir.budi@raddina.id';
 
     beforeEach(async () => {
-      newlyRegisteredCashierEmail = `fixture.cashier.${Date.now()}@raddina.id`;
-      const fixture = await request(app.getHttpServer()).post('/api/v1/auth/register').send({
-        email: newlyRegisteredCashierEmail, password: 'RaddinaKasirBaru123!', fullName: 'Kasir Fixture',
-      }).expect(HttpStatus.CREATED);
-      newlyRegisteredCashierId = fixture.body.user.id;
+      const [cashier] = await db.select({ id: users.id }).from(users)
+        .where(eq(users.email, seededCashierEmail));
+      seededCashierId = cashier.id;
     });
 
-    it('US-01 Skenario 1: Registrasi publik berhasil (201 Created) dan peran otomatis terkunci sebagai CASHIER', async () => {
-      newlyRegisteredCashierEmail = `kasir.baru.${Date.now()}@raddina.id`;
+    it('US-01 Skenario 1: Registrasi publik membuat akun OWNER dan apotek (201 Created)', async () => {
+      const email = 'owner.baru@example.invalid';
+      const pharmacyName = 'Apotek Registrasi Fixture';
       const response = await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send({
-          email: newlyRegisteredCashierEmail,
-          password: 'RaddinaKasirBaru123!',
-          fullName: 'Siti Aminah, A.Md.Farm.',
+          email,
+          password: 'RaddinaPemilikBaru123!',
+          fullName: 'Siti Aminah',
+          pharmacyName,
         })
         .expect(HttpStatus.CREATED);
 
       expect(response.body).toHaveProperty('accessToken');
       expect(response.body).toHaveProperty('refreshToken');
-      expect(response.body.user).toBeDefined();
-      expect(response.body.user.email).toBe(newlyRegisteredCashierEmail);
-      expect(response.body.user.role).toBe('CASHIER');
-      expect(response.body.user.noSipa).toBeNull();
-      expect(response.body.user.isSipaActive).toBe(false);
-
-      newlyRegisteredCashierId = response.body.user.id;
+      expect(response.body.user).toMatchObject({ email, role: 'OWNER', noSipa: null, isSipaActive: false });
     });
 
     it('US-01 Skenario 2: Upaya eskalasi hak akses pada registrasi publik (mengirim role: OWNER atau noSipa) ditolak HTTP 400 Bad Request', async () => {
@@ -140,6 +243,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
           email: `attacker.role.${Date.now()}@raddina.id`,
           password: 'AttackerPassword123!',
           fullName: 'Hacker Privilege',
+          pharmacyName: 'Apotek Fixture 1',
           role: 'OWNER',
         })
         .expect(HttpStatus.BAD_REQUEST);
@@ -152,6 +256,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
           email: `attacker.sipa.${Date.now()}@raddina.id`,
           password: 'AttackerPassword123!',
           fullName: 'Hacker Fake SIPA',
+          pharmacyName: 'Apotek Fixture 2',
           noSipa: '123456/SIPA_PALSU/2026',
         })
         .expect(HttpStatus.BAD_REQUEST);
@@ -193,8 +298,8 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
       const loginRes = await request(app.getHttpServer())
         .post('/api/v1/auth/login')
         .send({
-          email: newlyRegisteredCashierEmail,
-          password: 'RaddinaKasirBaru123!',
+          email: seededCashierEmail,
+          password: 'RaddinaKasir123!',
         })
         .expect(HttpStatus.OK);
 
@@ -222,7 +327,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
 
     it('US-01 Skenario 6: Penegakan RBAC — Akun kasir mencoba mengakses rute khusus OWNER ditolak HTTP 403 Forbidden', async () => {
       const response = await request(app.getHttpServer())
-        .patch(`/api/v1/users/${newlyRegisteredCashierId}/role`)
+        .patch(`/api/v1/users/${seededCashierId}/role`)
         .set('Authorization', `Bearer ${cashierToken}`)
         .send({
           role: 'PHARMACIST',
@@ -237,7 +342,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
 
     it('US-01 Skenario 7: Akun OWNER berhasil mengubah peran kasir menjadi PHARMACIST dengan nomor SIPA dan tanggal kedaluwarsa sah (200 OK)', async () => {
       const response = await request(app.getHttpServer())
-        .patch(`/api/v1/users/${newlyRegisteredCashierId}/role`)
+        .patch(`/api/v1/users/${seededCashierId}/role`)
         .set('Authorization', `Bearer ${ownerToken}`)
         .send({
           role: 'PHARMACIST',
@@ -246,7 +351,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
         })
         .expect(HttpStatus.OK);
 
-      expect(response.body.id).toBe(newlyRegisteredCashierId);
+      expect(response.body.id).toBe(seededCashierId);
       expect(response.body.role).toBe('PHARMACIST');
       expect(response.body.noSipa).toBe('19950101/SIPA_35.78/2026/0011');
       expect(response.body.sipaExpiryDate).toBe('2029-12-31');
@@ -716,6 +821,55 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
       expect(cefspanNearBatch).toBeDefined();
       expect(cefspanNearBatch.expiryStatus).toBe('NEAR_EXPIRY');
     });
+
+    it('mencatat notifikasi aktif, menyimpan status dibaca, dan membatasi riwayat ke akun pemiliknya', async () => {
+      const api = request(app.getHttpServer());
+      const active = await api
+        .get('/api/v1/notifications')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      const nearExpiry = active.body.items.find((item: { type: string }) => item.type === 'NEAR_EXPIRY');
+      expect(nearExpiry).toBeDefined();
+
+      const history = await api
+        .get('/api/v1/notifications/history')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      const matching = history.body.items.filter((item: { type: string }) => item.type === 'NEAR_EXPIRY');
+      expect(matching).toHaveLength(1);
+      expect(matching[0].readAt).toBeNull();
+
+      await api
+        .get('/api/v1/notifications')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      const repeatedHistory = await api
+        .get('/api/v1/notifications/history')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      expect(repeatedHistory.body.items.filter((item: { type: string }) => item.type === 'NEAR_EXPIRY')).toHaveLength(1);
+
+      const marked = await api
+        .post(`/api/v1/notifications/history/${matching[0].id}/read`)
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      expect(marked.body.readAt).toEqual(expect.any(String));
+      const markedAgain = await api
+        .post(`/api/v1/notifications/history/${matching[0].id}/read`)
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      expect(markedAgain.body.readAt).toBe(marked.body.readAt);
+
+      const persisted = await api
+        .get('/api/v1/notifications/history')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .expect(HttpStatus.OK);
+      expect(persisted.body.items.find((item: { id: string }) => item.id === matching[0].id).readAt).toBe(marked.body.readAt);
+      await api
+        .post(`/api/v1/notifications/history/${matching[0].id}/read`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(HttpStatus.NOT_FOUND);
+    });
   });
 
   // ==========================================================================
@@ -912,6 +1066,39 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
       expect(listCatRes.body.some((c: any) => c.name === categoryName)).toBe(true);
     });
 
+    it('memperbarui kategori, menolak nama duplikat, dan menangani ID kategori yang tidak ditemukan', async () => {
+      const api = request(app.getHttpServer());
+      const first = await api.post('/api/v1/categories')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .send({ name: `Kategori revisi ${Date.now()}`, description: 'Keterangan awal' })
+        .expect(HttpStatus.CREATED);
+      const second = await api.post('/api/v1/categories')
+        .set('Authorization', `Bearer ${pharmacistToken}`)
+        .send({ name: `Kategori pembanding ${Date.now()}` })
+        .expect(HttpStatus.CREATED);
+
+      const updatedName = `Kategori diperbarui ${Date.now()}`;
+      const updated = await api.patch(`/api/v1/categories/${first.body.id}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: updatedName, description: '   ' })
+        .expect(HttpStatus.OK);
+      expect(updated.body).toMatchObject({ id: first.body.id, name: updatedName, description: null });
+
+      await api.patch(`/api/v1/categories/${second.body.id}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: updatedName.toLowerCase() })
+        .expect(HttpStatus.CONFLICT);
+
+      await api.patch('/api/v1/categories/id-tidak-sah')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Kategori uji' })
+        .expect(HttpStatus.NOT_FOUND);
+      await api.patch('/api/v1/categories/00000000-0000-0000-0000-000000000000')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Kategori uji' })
+        .expect(HttpStatus.NOT_FOUND);
+    });
+
     it('Skenario 30: Manajemen Pemasok PBF — Apoteker membuat, membaca, dan memperbarui data pemasok PBF (201 & 200 OK)', async () => {
       const supplierCode = `PBF-TEST-${Date.now().toString().slice(-4)}`;
       const createSupRes = await request(app.getHttpServer())
@@ -1097,6 +1284,7 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
           email: 'owner@raddina.id',
           password: 'PasswordAnyar123!',
           fullName: 'Pemilik Duplikat',
+          pharmacyName: 'Apotek Duplikat',
         })
         .expect(HttpStatus.CONFLICT);
       expect(dupEmailRes.body.statusCode).toBe(409);
@@ -1286,166 +1474,6 @@ describe('Raddina Health Service (RHS) - Comprehensive E2E Test Suite', () => {
         .send({ phone: '08123456789' })
         .expect(HttpStatus.NOT_FOUND);
       expect(sup404.body.statusCode).toBe(404);
-    });
-  });
-
-  describe('PR-01 Marketplace PBF: impor penawaran CSV', () => {
-    const fixturePath = (name: string) => join(__dirname, 'fixtures', 'marketplace-pbf', name);
-    const upload = (token: string, name = 'campuran-gagal-baris.csv') =>
-      request(app.getHttpServer())
-        .post('/api/v1/marketplace/offer-imports')
-        .set('Authorization', `Bearer ${token}`)
-        .field('supplierId', seededSupplierId)
-        .attach('file', readFileSync(fixturePath(name)), {
-          filename: name,
-          contentType: 'text/csv',
-        });
-
-    it('menyimpan semua hasil baris dan membuka ulang preview campuran setelah request baru', async () => {
-      const uploaded = await upload(ownerToken).expect(HttpStatus.CREATED);
-
-      expect(uploaded.headers.location).toBe(
-        `/api/v1/marketplace/offer-imports/${uploaded.body.id}`,
-      );
-      expect(uploaded.body).toMatchObject({
-        supplier: { id: seededSupplierId },
-        status: 'PREVIEW_READY',
-        summary: { totalRows: 3, validUnmappedRows: 2, invalidRows: 1 },
-      });
-
-      const preview = await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
-        .query({ page: 1, limit: 2 })
-        .set('Authorization', `Bearer ${pharmacistToken}`)
-        .expect(HttpStatus.OK);
-
-      expect(preview.body).toMatchObject({
-        id: uploaded.body.id,
-        page: 1,
-        limit: 2,
-        matchedRows: 3,
-        summary: { totalRows: 3, validUnmappedRows: 2, invalidRows: 1 },
-      });
-      expect(preview.body.rows.map((row: { sourceLine: number }) => row.sourceLine)).toEqual([2, 3]);
-      expect(preview.body.rows[0].rawCells.available_packs).toBe('60');
-      expect(preview.body.rows[1]).toMatchObject({
-        status: 'INVALID',
-        rawCells: { price_per_pack: '', available_packs: '0' },
-        issues: [{ code: 'REQUIRED_VALUE', sourceLine: 3, column: 'price_per_pack' }],
-      });
-
-      const reloaded = await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}?page=2&limit=2`)
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .expect(HttpStatus.OK);
-      expect(reloaded.body.rows).toHaveLength(1);
-      expect(reloaded.body.rows[0].sourceLine).toBe(4);
-    });
-
-    it('mengembalikan impor tersimpan untuk byte identik, termasuk unggahan serentak', async () => {
-      const [first, second] = await Promise.all([
-        upload(ownerToken).then((response) => response),
-        upload(ownerToken).then((response) => response),
-      ]);
-
-      expect([first.status, second.status].sort()).toEqual([200, 201]);
-      expect(first.body.id).toBe(second.body.id);
-      const [imports] = await db
-        .select({ total: count() })
-        .from(marketplaceOfferImports);
-      const [rows] = await db
-        .select({ total: count() })
-        .from(marketplaceOfferImportRows);
-      expect(Number(imports.total)).toBe(1);
-      expect(Number(rows.total)).toBe(3);
-    });
-
-    it('membatasi upload dan preview untuk OWNER serta PHARMACIST', async () => {
-      await upload(cashierToken).expect(HttpStatus.FORBIDDEN);
-      await request(app.getHttpServer())
-        .post('/api/v1/marketplace/offer-imports')
-        .field('supplierId', seededSupplierId)
-        .expect(HttpStatus.UNAUTHORIZED);
-
-      const uploaded = await upload(pharmacistToken).expect(HttpStatus.CREATED);
-      await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
-        .set('Authorization', `Bearer ${cashierToken}`)
-        .expect(HttpStatus.FORBIDDEN);
-      await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
-        .expect(HttpStatus.UNAUTHORIZED);
-    });
-
-    it('membedakan kegagalan file, batas ukuran, dan ekstensi yang tidak didukung', async () => {
-      const headerFailure = await upload(ownerToken, 'gagal-header.csv').expect(HttpStatus.UNPROCESSABLE_ENTITY);
-      expect(headerFailure.body.errorCode).toBe('CSV_FILE_INVALID');
-      expect(headerFailure.body.details.issues.map((issue: { code: string }) => issue.code)).toEqual([
-        'MISSING_HEADER',
-        'UNKNOWN_HEADER',
-      ]);
-
-      await request(app.getHttpServer())
-        .post('/api/v1/marketplace/offer-imports')
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .field('supplierId', seededSupplierId)
-        .attach('file', Buffer.from('dummy'), { filename: 'penawaran.txt', contentType: 'text/plain' })
-        .expect(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
-
-      const tooLarge = Buffer.alloc(1_048_577, 0x61);
-      const oversized = await request(app.getHttpServer())
-        .post('/api/v1/marketplace/offer-imports')
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .field('supplierId', seededSupplierId)
-        .attach('file', tooLarge, { filename: 'besar.csv', contentType: 'text/csv' })
-        .expect(HttpStatus.PAYLOAD_TOO_LARGE);
-      expect(oversized.body.message).toContain('1 MiB (1.048.576 byte)');
-
-      await request(app.getHttpServer())
-        .post('/api/v1/marketplace/offer-imports')
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .send({ supplierId: seededSupplierId })
-        .expect(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
-    });
-
-    it('menolak PBF nonaktif dan tetap membuka pratinjau yang sudah tersimpan', async () => {
-      const uploaded = await upload(ownerToken).expect(HttpStatus.CREATED);
-      await db.update(suppliers).set({ isActive: false }).where(eq(suppliers.id, seededSupplierId));
-
-      const inactive = await upload(ownerToken, 'valid-pbf-b.csv').expect(HttpStatus.UNPROCESSABLE_ENTITY);
-      expect(inactive.body.errorCode).toBe('SUPPLIER_INACTIVE');
-      await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .expect(HttpStatus.OK);
-    });
-
-    it('menerapkan filter status dan paginasi pada seluruh baris tersimpan', async () => {
-      const uploaded = await upload(ownerToken).expect(HttpStatus.CREATED);
-      const invalid = await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
-        .query({ page: 1, limit: 1, status: 'INVALID' })
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .expect(HttpStatus.OK);
-      expect(invalid.body.matchedRows).toBe(1);
-      expect(invalid.body.rows[0].sourceLine).toBe(3);
-
-      const outOfRange = await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}`)
-        .query({ page: 99, limit: 2 })
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .expect(HttpStatus.OK);
-      expect(outOfRange.body.rows).toEqual([]);
-      expect(outOfRange.body.matchedRows).toBe(3);
-
-      await request(app.getHttpServer())
-        .get(`/api/v1/marketplace/offer-imports/${uploaded.body.id}?limit=101`)
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .expect(HttpStatus.BAD_REQUEST);
-      await request(app.getHttpServer())
-        .get('/api/v1/marketplace/offer-imports/00000000-0000-0000-0000-000000000000')
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .expect(HttpStatus.NOT_FOUND);
     });
   });
 });

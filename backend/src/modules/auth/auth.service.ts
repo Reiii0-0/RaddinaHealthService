@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  BadRequestException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -20,8 +21,10 @@ import {
   isDateAfterJakartaToday,
   toJakartaDateIso,
 } from '../../common/timezone';
-import { DRIZZLE_DB, DrizzleDB } from '../../db';
+import { DRIZZLE_DB, DrizzleDB, operationalDatabase } from '../../db';
 import { refreshTokens, UserRow, users } from '../../db/schema';
+import { pharmacies, staffInvitations, workspaceAccounts } from '../../db/outlets.schema';
+import { copyOperationalUser, provisionOutlet, workspaceAccount } from '../outlets/outlet-access';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 
@@ -55,7 +58,7 @@ export class AuthService {
 
     return {
       registrationMode,
-      publicRegistrationEnabled: isDemoMode,
+      publicRegistrationEnabled: true,
       isDemoMode,
       businessTimezone: BUSINESS_TIMEZONE,
       businessDate: toJakartaDateIso(),
@@ -63,9 +66,10 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto): Promise<AuthTokenResponseDto> {
-    if (this.resolveRegistrationMode() === 'owner_managed') {
-      throw new ForbiddenException(
-        'Pendaftaran akun mandiri ditolak pada lingkungan ini karena pengelolaan akun staf diatur khusus oleh Pemilik Apotek (mode owner_managed). Silakan hubungi Pemilik Apotek (OWNER) untuk pembuatan akun atau masuk menggunakan kredensial staf yang sudah tersedia.',
+    const pharmacyName = dto.pharmacyName?.trim();
+    if (!pharmacyName) {
+      throw new BadRequestException(
+        'Pendaftaran staf ditolak (kode 400) karena akun Apoteker dan Kasir hanya dapat dibuat melalui undangan pemilik. Pilih Pemilik Apotek untuk mendaftarkan apotek, atau minta pemilik mengirim tautan undangan.',
       );
     }
 
@@ -85,18 +89,117 @@ export class AuthService {
 
     const passwordHash = await argon2.hash(dto.password);
 
-    const [createdUser] = await this.db
-      .insert(users)
-      .values({
+    const createdUser = await this.db.transaction(async tx => {
+      const [created] = await tx.insert(users).values({
         email: normalizedEmail,
         passwordHash,
         fullName: dto.fullName.trim(),
-        role: 'CASHIER',
+        role: 'OWNER',
         noSipa: null,
         sipaExpiryDate: null,
         isActive: true,
+      }).onConflictDoNothing({ target: users.email }).returning();
+      if (!created) throw new ConflictException('Email ini sudah terdaftar. Masuk menggunakan akun tersebut.');
+      await tx.insert(workspaceAccounts).values({ userId: created.id });
+      const [outlet] = await tx.insert(pharmacies)
+        .values({ name: pharmacyName, ownerId: created.id }).returning({ id: pharmacies.id });
+      await provisionOutlet(tx, outlet.id);
+      await copyOperationalUser(tx, outlet.id, created);
+      return created;
+    });
+
+    return this.issueTokenPair(createdUser);
+  }
+
+  async getStaffInvitation(token: string) {
+    const tokenHash = this.hashToken(token);
+    const [invitation] = await this.db
+      .select({
+        email: staffInvitations.email,
+        fullName: staffInvitations.fullName,
+        role: staffInvitations.role,
+        pharmacyName: pharmacies.name,
+        expiresAt: staffInvitations.expiresAt,
       })
-      .returning();
+      .from(staffInvitations)
+      .innerJoin(pharmacies, eq(staffInvitations.pharmacyId, pharmacies.id))
+      .where(and(
+        eq(staffInvitations.tokenHash, tokenHash),
+        isNull(staffInvitations.acceptedAt),
+        isNull(staffInvitations.revokedAt),
+        gt(staffInvitations.expiresAt, new Date()),
+      ))
+      .limit(1);
+
+    if (!invitation || invitation.role === 'OWNER') {
+      throw new BadRequestException(
+        'Undangan ditolak (kode 400) karena tautan sudah dipakai, dicabut, atau melewati masa berlaku 48 jam. Minta pemilik apotek mengirim undangan baru ke email Anda.',
+      );
+    }
+
+    return {
+      email: invitation.email,
+      fullName: invitation.fullName,
+      role: invitation.role,
+      pharmacyName: invitation.pharmacyName,
+      expiresAt: invitation.expiresAt.toISOString(),
+    };
+  }
+
+  async acceptStaffInvitation(token: string, password: string): Promise<AuthTokenResponseDto> {
+    const tokenHash = this.hashToken(token);
+    await this.getStaffInvitation(token);
+    const passwordHash = await argon2.hash(password);
+    const createdUser = await this.db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'staff-invitation:' + tokenHash}, 0))`);
+      const [invitation] = await tx
+        .select({
+          id: staffInvitations.id,
+          pharmacyId: staffInvitations.pharmacyId,
+          email: staffInvitations.email,
+          fullName: staffInvitations.fullName,
+          role: staffInvitations.role,
+        })
+        .from(staffInvitations)
+        .where(and(
+          eq(staffInvitations.tokenHash, tokenHash),
+          isNull(staffInvitations.acceptedAt),
+          isNull(staffInvitations.revokedAt),
+          gt(staffInvitations.expiresAt, new Date()),
+        ))
+        .limit(1);
+
+      if (!invitation || invitation.role === 'OWNER') {
+        throw new BadRequestException(
+          'Undangan ditolak (kode 400) karena tautan sudah dipakai, dicabut, atau melewati masa berlaku 48 jam. Minta pemilik apotek mengirim undangan baru ke email Anda.',
+        );
+      }
+
+      const [staff] = await tx.insert(users).values({
+        email: invitation.email,
+        fullName: invitation.fullName,
+        passwordHash,
+        role: invitation.role,
+        noSipa: null,
+        sipaExpiryDate: null,
+        isActive: true,
+      }).onConflictDoNothing({ target: users.email }).returning();
+      if (!staff) {
+        throw new ConflictException(
+          'Undangan tidak dapat diterima karena email ini sudah terdaftar. Masuk dengan akun yang ada atau hubungi pemilik apotek untuk bantuan.',
+        );
+      }
+
+      await tx.insert(workspaceAccounts).values({
+        userId: staff.id,
+        staffPharmacyId: invitation.pharmacyId,
+      });
+      await copyOperationalUser(tx, invitation.pharmacyId, staff);
+      await tx.update(staffInvitations)
+        .set({ acceptedAt: new Date() })
+        .where(eq(staffInvitations.id, invitation.id));
+      return staff;
+    });
 
     return this.issueTokenPair(createdUser);
   }
@@ -210,7 +313,7 @@ export class AuthService {
       );
     }
 
-    return this.toAuthUserDto(user);
+    return this.toAuthUserDto(await this.operationalUser(user));
   }
 
   async updateMyBio(userId: string, bio: string | null): Promise<AuthUserDto> {
@@ -262,6 +365,7 @@ export class AuthService {
     user: UserRow,
     executor: DrizzleDB | Parameters<Parameters<DrizzleDB['transaction']>[0]>[0] = this.db,
   ): Promise<AuthTokenResponseDto> {
+    user = await this.operationalUser(user);
     const accessPayload = {
       sub: user.id,
       id: user.id,
@@ -307,6 +411,15 @@ export class AuthService {
       refreshToken,
       user: this.toAuthUserDto(user),
     };
+  }
+
+  private async operationalUser(registered: UserRow): Promise<UserRow> {
+    const [account] = await workspaceAccount(this.db, registered.id);
+    if (!account?.staffPharmacyId) return registered;
+    const [staff] = await operationalDatabase(account.staffPharmacyId)
+      .select().from(users).where(eq(users.id, registered.id)).limit(1);
+    if (!staff?.isActive) throw new ForbiddenException('Akun tidak aktif di apotek. Hubungi pemilik apotek.');
+    return { ...staff, bio: registered.bio };
   }
 
   private hashToken(token: string): string {

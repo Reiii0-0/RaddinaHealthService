@@ -6,14 +6,19 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { createReadStream } from 'node:fs';
+import type { Response } from 'express';
 import { MedicineSummaryDto, PaginatedResponse } from '@shared/api-contracts';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser, JwtUserPayload } from '../../common/decorators/current-user.decorator';
@@ -69,8 +74,8 @@ export class MedicinesController {
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OWNER', 'PHARMACIST')
-  async create(@Body() dto: CreateMedicineDto): Promise<MedicineDetailDto> {
-    return this.medicinesService.create(dto);
+  async create(@Body() dto: CreateMedicineDto, @CurrentUser('id') actorId: string): Promise<MedicineDetailDto> {
+    return this.medicinesService.create(dto, actorId);
   }
 
   @Patch(':id')
@@ -79,8 +84,9 @@ export class MedicinesController {
   async update(
     @Param('id') id: string,
     @Body() dto: UpdateMedicineDto,
+    @CurrentUser('id') actorId: string,
   ): Promise<MedicineDetailDto> {
-    return this.medicinesService.update(id, dto);
+    return this.medicinesService.update(id, dto, actorId);
   }
 
   @Delete(':id')
@@ -103,5 +109,17 @@ export class MedicinesController {
     file: Express.Multer.File,
   ): Promise<MedicineDetailDto> {
     return this.medicinesService.uploadImage(id, file);
+  }
+
+  @Get(':id/image/:fileName')
+  async getPrivateImage(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('fileName') fileName: string,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const photo = await this.medicinesService.privateImage(id, fileName);
+    response.setHeader('Cache-Control', 'private, no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    return new StreamableFile(createReadStream(photo.path), { type: photo.contentType });
   }
 }

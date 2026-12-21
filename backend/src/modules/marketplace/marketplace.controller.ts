@@ -23,6 +23,8 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import {
   API_ROUTES,
+  type MarketplaceDirectoryQueryDto,
+  type MarketplaceReferenceSnapshotQueryDto,
   type ConfirmMarketplaceOfferImportMappingRequestDto,
   type MarketplaceOfferImportRowStatus,
   type PublishMarketplaceOfferImportRequestDto,
@@ -168,6 +170,21 @@ export class MarketplaceController {
 export class MarketplaceOffersController {
   constructor(private readonly marketplaceService: MarketplaceService) {}
 
+  @Get(API_ROUTES.MARKETPLACE.REFERENCE_SNAPSHOT)
+  listReferenceSnapshot(@Query() query: Record<string, unknown>) {
+    return this.marketplaceService.listReferenceSnapshot(parseReferenceSnapshotQuery(query));
+  }
+
+  @Get(API_ROUTES.MARKETPLACE.SUPPLIER_DIRECTORY)
+  listSuppliers(@Query() query: Record<string, unknown>) {
+    return this.marketplaceService.listSuppliers(parseDirectoryQuery(query));
+  }
+
+  @Get(API_ROUTES.MARKETPLACE.CATALOG)
+  listCatalog(@Query() query: Record<string, unknown>) {
+    return this.marketplaceService.listCatalog(parseDirectoryQuery(query));
+  }
+
   @Get(API_ROUTES.MARKETPLACE.OFFERS)
   listOffers(@Query('medicineId') medicineId: unknown) {
     if (!isUuid(medicineId)) {
@@ -181,6 +198,65 @@ export class MarketplaceOffersController {
   validateSelection(@Body() body: unknown) {
     return this.marketplaceService.validateSelection(parseSelectionRequest(body));
   }
+}
+
+function parseReferenceSnapshotQuery(query: Record<string, unknown>): MarketplaceReferenceSnapshotQueryDto {
+  const { q, supplierName, productName, page, limit } = query;
+  if (q !== undefined && (typeof q !== 'string' || q.length > 255)) {
+    throw badRequest('Snapshot gagal dicari karena kata pencarian melebihi 255 karakter atau bukan teks. Perpendek kata pencarian lalu coba lagi.');
+  }
+  if (supplierName !== undefined && (typeof supplierName !== 'string' || supplierName.length > 255)) {
+    throw badRequest('Snapshot gagal difilter karena nama PBF tidak sah. Pilih PBF dari daftar yang tersedia.');
+  }
+  if (productName !== undefined && (typeof productName !== 'string' || !productName.trim() || productName.length > 512)) {
+    throw badRequest('Perbandingan gagal dimuat karena nama produk kosong atau melebihi 512 karakter. Pilih kembali produk dari katalog.');
+  }
+  if (page !== undefined && (typeof page !== 'string' || !/^[1-9][0-9]{0,8}$/u.test(page))) {
+    throw badRequest('Snapshot gagal dimuat karena nomor halaman tidak sah. Pilih halaman mulai dari 1.');
+  }
+  if (limit !== undefined && (limit !== '10' && limit !== '25' && limit !== '50')) {
+    throw badRequest('Snapshot gagal dimuat karena ukuran halaman tidak didukung. Pilih 10, 25, atau 50 baris.');
+  }
+  return {
+    q: typeof q === 'string' ? q.trim() : undefined,
+    supplierName: typeof supplierName === 'string' ? supplierName : undefined,
+    productName: typeof productName === 'string' ? productName.trim() : undefined,
+    page: typeof page === 'string' ? Number(page) : undefined,
+    limit: typeof limit === 'string' ? Number(limit) as 10 | 25 | 50 : undefined,
+  };
+}
+
+function parseDirectoryQuery(query: Record<string, unknown>): MarketplaceDirectoryQueryDto {
+  const { q, productQ, supplierId, availability, sort, page, limit } = query;
+  for (const search of [q, productQ]) {
+    if (search !== undefined && (typeof search !== 'string' || search.length > 255)) {
+      throw badRequest('Katalog gagal dimuat. Kata pencarian harus berupa teks hingga 255 karakter. Perpendek kata pencarian lalu coba lagi.');
+    }
+  }
+  if (supplierId !== undefined && !isUuid(supplierId)) {
+    throw badRequest('Katalog gagal dimuat karena ID PBF tidak sah. Pilih kembali PBF dari direktori.');
+  }
+  if (availability !== undefined && availability !== 'ALL' && availability !== 'SELECTABLE' && availability !== 'BLOCKED') {
+    throw badRequest('Katalog gagal dimuat karena filter ketersediaan tidak dikenal. Pilih Semua, Bisa dipesan, atau Tidak bisa dipesan.');
+  }
+  if (sort !== undefined && sort !== 'name' && sort !== 'updated') {
+    throw badRequest('Katalog gagal diurutkan. Pilih Nama atau Pembaruan terbaru.');
+  }
+  if (page !== undefined && (typeof page !== 'string' || !/^[1-9][0-9]{0,8}$/.test(page))) {
+    throw badRequest('Katalog gagal dimuat karena nomor halaman tidak sah. Pilih halaman mulai dari 1.');
+  }
+  if (limit !== undefined && limit !== '10' && limit !== '25' && limit !== '50') {
+    throw badRequest('Katalog gagal dimuat karena ukuran halaman tidak tersedia. Pilih 10, 25, atau 50 hasil per halaman.');
+  }
+  return {
+    q: typeof q === 'string' ? q.trim() : undefined,
+    productQ: typeof productQ === 'string' ? productQ.trim() : undefined,
+    supplierId: typeof supplierId === 'string' ? supplierId.toLowerCase() : undefined,
+    availability,
+    sort,
+    page: page === undefined ? 1 : Number(page),
+    limit: limit === undefined ? 25 : Number(limit) as 10 | 25 | 50,
+  };
 }
 
 function badRequest(message: string): BadRequestException {

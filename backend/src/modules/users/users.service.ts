@@ -5,11 +5,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, count, eq, sql } from 'drizzle-orm';
+import { and, asc, count, eq, notExists, sql } from 'drizzle-orm';
 import { AuthUserDto } from '@shared/api-contracts';
 import { isDateAfterJakartaToday } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import { UserRow, users } from '../../db/schema';
+import { workspaceAccounts } from '../../db/outlets.schema';
+import { outletContext } from '../../db/outlet-context';
 import { UpdateRoleSipaDto } from './dto/update-role-sipa.dto';
 
 @Injectable()
@@ -20,6 +22,7 @@ export class UsersService {
     const allUsers = await this.db
       .select()
       .from(users)
+      .where(outletContext.getStore() ? undefined : this.legacyAccountOnly())
       .orderBy(asc(users.createdAt));
 
     return allUsers.map((u) => this.toAuthUserDto(u));
@@ -29,12 +32,14 @@ export class UsersService {
     userId: string,
     dto: UpdateRoleSipaDto,
   ): Promise<AuthUserDto> {
+    const isOutlet = Boolean(outletContext.getStore());
+    const eligibleUser = and(eq(users.id, userId), isOutlet ? undefined : this.legacyAccountOnly());
     return this.db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('staff-role-management', 0))`);
     const [existingUser] = await tx
       .select()
       .from(users)
-      .where(eq(users.id, userId))
+      .where(eligibleUser)
       .limit(1);
 
     if (!existingUser) {
@@ -43,8 +48,12 @@ export class UsersService {
       );
     }
 
+    if (isOutlet && (existingUser.role === 'OWNER' || dto.role === 'OWNER')) {
+      throw new BadRequestException('Apotek memiliki satu pemilik tetap. Gunakan pengaturan ini untuk peran apoteker atau kasir.');
+    }
+
     if (existingUser.role === 'OWNER' && existingUser.isActive && dto.role !== 'OWNER') {
-      const [owners] = await tx.select({ total: count() }).from(users).where(and(eq(users.role, 'OWNER'), eq(users.isActive, true)));
+      const [owners] = await tx.select({ total: count() }).from(users).where(and(eq(users.role, 'OWNER'), eq(users.isActive, true), this.legacyAccountOnly()));
       if (owners.total <= 1) {
         throw new ConflictException('Perubahan peran dibatalkan. Akun ini adalah satu-satunya pemilik aktif. Tetapkan pemilik aktif lain sebelum mengganti peran akun ini.');
       }
@@ -88,11 +97,15 @@ export class UsersService {
         sipaExpiryDate: nextSipaExpiryDate,
         updatedAt: new Date(),
       })
-      .where(eq(users.id, userId))
+      .where(eligibleUser)
       .returning();
 
     return this.toAuthUserDto(updatedUser);
     });
+  }
+
+  private legacyAccountOnly() {
+    return notExists(this.db.select({ id: workspaceAccounts.userId }).from(workspaceAccounts).where(eq(workspaceAccounts.userId, users.id)));
   }
 
   private toAuthUserDto(user: UserRow): AuthUserDto {

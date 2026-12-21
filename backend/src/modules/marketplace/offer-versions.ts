@@ -6,11 +6,11 @@ import type {
   ValidateMarketplaceSelectionRequestDto,
   ValidateMarketplaceSelectionResponseDto as SelectionResult,
 } from '@shared/api-contracts';
-import type { supplierOfferVersions, SupplierProductRow } from '../../db/schema';
+import type { supplierOfferVersions, SupplierProductRow } from '../../db/operational.schema';
 import { findMappedConversion, normalizeCatalogUnit, type MappingCatalogMedicine } from './offer-import-mapping';
 
 export type OfferVersion = typeof supplierOfferVersions.$inferSelect;
-export type OfferSupplier = { id: string; name: string; isActive: boolean };
+export type OfferSupplier = { id: string; name: string; isActive: boolean; address?: string };
 
 export interface OfferContext {
   products: ReadonlyMap<string, SupplierProductRow>;

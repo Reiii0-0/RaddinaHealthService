@@ -34,7 +34,7 @@ import {
   supplierOfferVersions,
   suppliers,
   users,
-} from '../../db/schema';
+} from '../../db/operational.schema';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 
 type InvoiceTransaction = Parameters<Parameters<DrizzleDB['transaction']>[0]>[0];

@@ -5,13 +5,10 @@ import type {
   DefektaItemDto,
   ParetoClass,
   ParetoItemAnalyticsDto,
-  MarketplacePurchaseRequestDto,
   SupplierDto,
 } from '@shared/api-contracts';
 import {
   analyticsApi,
-  ApiError,
-  marketplaceApi,
   procurementApi,
   suppliersApi,
   type PurchaseOrderDto,
@@ -30,8 +27,8 @@ import {
 } from '@/lib/worst-case-fixtures';
 import { useAuthStore } from '@/stores/auth.store';
 import { AccessibleDialog } from '@/components/shared/AccessibleDialog';
-import { navigateTo } from '@/components/layout/AppShell';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { navigateTo } from '@/components/layout/AppShell';
 
 const secondaryBtn =
   'inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-line-input bg-surface px-3.5 text-sm font-semibold text-ink hover:bg-hover disabled:opacity-40';
@@ -111,7 +108,8 @@ export function ParetoDefektaPage({
   initialTab?: 'pareto' | 'defekta';
 }) {
   const user = useAuthStore((s) => s.user);
-  const userId = user?.id ?? null;
+  const outletId = useAuthStore((s) => s.outletId);
+  const userId = user ? user.id + (outletId ? '.' + outletId : '') : null;
   const [worst] = useWorstCaseMode();
   const [tab, setTab] = useState<'pareto' | 'defekta'>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
@@ -188,11 +186,8 @@ export function ParetoDefektaPage({
   const [issuing, setIssuing] = useState(false);
   const issuingRef = useRef(false);
   const [orders, setOrders] = useState<PurchaseOrderDto[]>([]);
-  const [marketplaceRequests, setMarketplaceRequests] = useState<MarketplacePurchaseRequestDto[]>([]);
-  const [marketplaceOrdersReload, setMarketplaceOrdersReload] = useState(0);
   const [ordersError, setOrdersError] = useState('');
   const [retryingEmail, setRetryingEmail] = useState<string | null>(null);
-  const emailRetryKeysRef = useRef<Record<string, string>>({});
   const [groupResults, setGroupResults] = useState<GroupSubmitResult[]>([]);
 
   const canIssue = user?.role === 'PHARMACIST' && Boolean(user.isSipaActive) && !worst;
@@ -286,15 +281,10 @@ export function ParetoDefektaPage({
   useEffect(() => {
     let cancelled = false;
     setOrdersError('');
-    Promise.all([
-      procurementApi.listPurchaseOrders({ limit: 20 }),
-      marketplaceApi.listPurchaseRequests(),
-    ])
-      .then(([ordersResult, requestsResult]) => {
-        if (!cancelled) {
-          setOrders(ordersResult.items);
-          setMarketplaceRequests(requestsResult);
-        }
+    procurementApi
+      .listPurchaseOrders({ limit: 20 })
+      .then((result) => {
+        if (!cancelled) setOrders(result.items);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -306,7 +296,7 @@ export function ParetoDefektaPage({
     return () => {
       cancelled = true;
     };
-  }, [defektaReload, marketplaceOrdersReload]);
+  }, [defektaReload]);
 
   // Effect 4: Pencarian PBF di dialog tinjauan
   useEffect(() => {
@@ -534,36 +524,6 @@ export function ParetoDefektaPage({
     }
   };
 
-  const resendMarketplaceEmail = async (orderId: string, spNumber: string) => {
-    if (!canIssue || retryingEmail) return;
-    const idempotencyKey = emailRetryKeysRef.current[orderId]
-      ?? `marketplace-email-retry-${createAttemptUuid()}`;
-    emailRetryKeysRef.current[orderId] = idempotencyKey;
-    setRetryingEmail(orderId);
-    try {
-      const updated = await procurementApi.retryEmail(orderId, idempotencyKey);
-      if (updated.emailDelivery?.status === 'SENT') {
-        toast.success(`Email ${spNumber} diterima server email.`);
-        delete emailRetryKeysRef.current[orderId];
-      } else if (updated.emailDelivery?.status === 'FAILED') {
-        toast.error(`Email ${spNumber} ditolak. Periksa alamat PBF sebelum mencoba ulang.`);
-        delete emailRetryKeysRef.current[orderId];
-      }
-      setMarketplaceOrdersReload((value) => value + 1);
-    } catch (error: unknown) {
-      if (error instanceof ApiError && error.errorCode === 'EMAIL_DELIVERY_UNCERTAIN') {
-        toast.error('Hasil email belum pasti. Periksa email terkirim dan konfirmasi PBF sebelum membuat percobaan lain.');
-        setMarketplaceOrdersReload((value) => value + 1);
-      } else if (error instanceof ApiError && error.errorCode === 'EMAIL_SEND_IN_PROGRESS') {
-        toast.info('Pengiriman email masih berjalan. Muat ulang status SP sebentar lagi.');
-      } else {
-        toast.error(`Kirim ulang email ${spNumber} gagal. ${errorText(error)} Gunakan kunci percobaan yang sama saat memeriksa ulang.`);
-      }
-    } finally {
-      setRetryingEmail(null);
-    }
-  };
-
   const totalRevenue = pareto.reduce((sum, item) => sum + item.totalRevenue, 0);
   const topChartItems = pareto.slice(0, 10);
   const maxRevenue = Math.max(1, ...topChartItems.map((item) => item.totalRevenue));
@@ -577,7 +537,7 @@ export function ParetoDefektaPage({
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
+      <header className="rhs-page-heading">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
             Analitik dan pengadaan
@@ -636,7 +596,7 @@ export function ParetoDefektaPage({
           aria-labelledby="pareto-tab"
           className="space-y-6"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="rhs-filter-bar">
             <label className="flex items-center gap-3 text-sm font-medium text-ink">
               <span>Periode analisis</span>
               <select
@@ -770,7 +730,7 @@ export function ParetoDefektaPage({
 
               {/* Filter Kelas Pareto */}
               <div className="flex flex-wrap items-center gap-2">
-                <span className="mr-1 text-sm font-medium text-ink-soft">Saring kelas</span>
+                <span className="mr-1 text-sm font-medium text-ink-soft">Saring tabel menurut kelas</span>
                 {(['', 'A', 'B', 'C'] as const).map((value) => (
                   <button
                     type="button"
@@ -790,8 +750,8 @@ export function ParetoDefektaPage({
               </div>
 
               {/* Tabel Lengkap Tersinkronisasi */}
-              <div className="overflow-x-auto rounded-panel border border-line bg-surface">
-                <table className="w-full text-left text-sm">
+              <div className="rhs-table-scroll rounded-panel border border-line bg-surface" role="region" aria-label="Rincian kelas Pareto" tabIndex={0}>
+                <table className="rhs-data-table w-full min-w-[680px] text-left">
                   <caption className="sr-only">Rincian Pareto periode {days} hari</caption>
                   <thead className="border-b border-line bg-sunken text-xs font-semibold text-ink-soft">
                     <tr>
@@ -925,8 +885,8 @@ export function ParetoDefektaPage({
             </p>
           ) : !defektaStatus.error ? (
             <>
-              <div className="overflow-x-auto rounded-panel border border-line bg-surface">
-                <table className="w-full text-left text-sm">
+              <div className="rhs-table-scroll rounded-panel border border-line bg-surface" role="region" aria-label="Rincian kebutuhan stok" tabIndex={0}>
+                <table className="rhs-data-table w-full min-w-[680px] text-left">
                   <caption className="sr-only">Kebutuhan stok dan pemasok rekomendasi</caption>
                   <thead className="border-b border-line bg-sunken text-xs font-semibold text-ink-soft">
                     <tr>
@@ -949,7 +909,6 @@ export function ParetoDefektaPage({
                       <th scope="col" className={`${cell} text-right`}>ROP</th>
                       <th scope="col" className={`${cell} text-right`}>Jumlah pesan</th>
                       <th scope="col" className={cell}>PBF rekomendasi</th>
-                      <th scope="col" className={cell}>Marketplace PBF</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -1021,30 +980,12 @@ export function ParetoDefektaPage({
                               </span>
                             )}
                           </td>
-                          <td className={cell}>
-                            <button
-                              type="button"
-                              aria-label={`Bandingkan penawaran PBF untuk ${item.name}`}
-                              onClick={() => {
-                                const params = new URLSearchParams({
-                                  origin: 'DEFEKTA',
-                                  medicineId: item.medicineId,
-                                  requestedBaseQty: String(qty(item)),
-                                });
-                                navigateTo(`/marketplace?${params}`);
-                              }}
-                              disabled={!Number.isSafeInteger(qty(item)) || qty(item) < 1 || qty(item) > 1_000_000}
-                              className={`${secondaryBtn} whitespace-nowrap`}
-                            >
-                              Bandingkan penawaran PBF
-                            </button>
-                          </td>
                         </tr>
                       );
                     })}
                     {defekta.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-4 py-12 text-center text-ink-muted">
+                        <td colSpan={6} className="px-4 py-12 text-center text-ink-muted">
                           Tidak ada obat yang mencapai titik pesan ulang saat ini.
                         </td>
                       </tr>
@@ -1060,20 +1001,37 @@ export function ParetoDefektaPage({
                       {formatNumberId(selected.size)} obat dipilih ({formatNumberId(groups.size)} kelompok PBF)
                     </p>
                     <p className="mt-0.5 text-xs text-ink-soft">
-                      Surat pesanan akan dipisahkan per PBF dengan kunci percobaan unik agar aman saat mengulang.
+                      Bandingkan harga PBF untuk obat terpilih atau buat surat pesanan manual.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGroupResults([]);
-                      setDialog(true);
-                    }}
-                    className="inline-flex min-h-10 items-center gap-2 rounded-control bg-action px-4 text-sm font-semibold text-nav-ink hover:bg-action-hover active:bg-action-press"
-                  >
-                    <Send className="h-4 w-4" />
-                    <span>Tinjau pesanan</span>
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={!selectedItems.length}
+                      onClick={() => {
+                        const params = new URLSearchParams({ view: 'defekta', origin: 'DEFEKTA' });
+                        selectedItems.forEach((item) => {
+                          params.append('medicineId', item.medicineId);
+                          params.append('requestedBaseQty', String(qty(item)));
+                        });
+                        navigateTo(`/marketplace?${params.toString()}`);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-control bg-action px-4 text-sm font-semibold text-nav-ink hover:bg-action-hover disabled:opacity-40"
+                    >
+                      Bandingkan penawaran
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGroupResults([]);
+                        setDialog(true);
+                      }}
+                      className={secondaryBtn}
+                    >
+                      <Send className="h-4 w-4" />
+                      <span>Buat SP manual</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1088,90 +1046,8 @@ export function ParetoDefektaPage({
                     {ordersError}
                   </p>
                 )}
-                <h3 className="mt-4 text-sm font-semibold text-ink">Kebutuhan Marketplace PBF</h3>
-                <ul className="mt-2 divide-y divide-line rounded-panel border border-line bg-surface">
-                  {marketplaceRequests.map((request) => {
-                    const firstRemaining = request.requirements.find((item) => item.notOrderedBaseQty > 0);
-                    return (
-                      <li key={request.requestId} className="space-y-3 p-4">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                            <p className="font-semibold text-ink">Kebutuhan {request.origin === 'DEFEKTA' ? 'dari Defekta' : 'Marketplace'} · {request.state === 'ALL_ISSUED' ? 'semua dipesan' : request.state === 'PARTIALLY_ISSUED' ? 'sebagian dipesan' : 'belum dipesan'}</p>
-                            <p className="mt-1 text-sm text-ink-soft">{request.requirements.map((item) => `${item.medicineName}: ${formatNumberId(item.orderedBaseQty)} / ${formatNumberId(item.requestedBaseQty)} ${item.baseUnit} dipesan · ${formatNumberId(item.awaitingReceiptBaseQty)} menunggu faktur`).join(' · ')}</p>
-                            <p className="mt-1 text-xs tabular-nums text-ink-muted">{formatDateId(request.createdAt)}</p>
-                          </div>
-                          <span className="text-sm font-semibold text-ink">{request.groups.length} PBF</span>
-                        </div>
-                        <ul className="divide-y divide-line border-y border-line">
-                          {request.groups.map((group) => (
-                            <li key={group.supplierId} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                              <div className="min-w-0">
-                                <p className="break-words text-sm font-medium text-ink">{group.supplierName}{group.spNumber ? ` · ${group.spNumber}` : ''}</p>
-                                <p className="mt-0.5 text-xs text-ink-soft">
-                                  {group.issueStatus === 'ISSUED' ? 'SP terbit' : group.issueStatus === 'ISSUING' ? 'SP sedang diterbitkan' : group.issueStatus === 'REVIEW_REQUIRED' ? 'Perlu review penawaran' : 'Penerbitan SP gagal'} · {' '}
-                                  {group.emailStatus === 'SENT' ? 'email diterima server' : group.emailStatus === 'FAILED' ? 'email gagal' : group.emailStatus === 'DELIVERY_UNKNOWN' ? 'hasil email belum pasti' : group.emailStatus === 'SENDING' ? 'email sedang dikirim' : group.emailStatus === 'NOT_ATTEMPTED' ? 'email belum dicoba' : 'email tidak berlaku'}
-                                  {group.receiptStatus && ` · ${group.receiptStatus === 'COMPLETE' ? 'faktur lengkap' : group.receiptStatus === 'PARTIALLY_RECEIVED' ? 'faktur sebagian' : 'menunggu faktur'}`}
-                                </p>
-                                {group.issue && <p className="mt-1 text-xs text-warn-ink">{group.issue.message}</p>}
-                                {group.emailIssue && <p className="mt-1 text-xs text-danger-ink">Kode {group.emailIssue.code}{group.emailIssue.retryable ? ', dapat dicoba ulang' : ', periksa status PBF sebelum mengirim ulang'}</p>}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-sm tabular-nums text-ink">{formatRupiah(group.subtotal)}</span>
-                                {group.emailStatus === 'FAILED' && group.purchaseOrderId && (
-                                  <button type="button" className={secondaryBtn} disabled={!canIssue || retryingEmail !== null} onClick={() => void resendMarketplaceEmail(group.purchaseOrderId!, group.spNumber ?? 'SP')}>
-                                    {retryingEmail === group.purchaseOrderId ? 'Mengirim email…' : 'Kirim ulang email SP'}
-                                  </button>
-                                )}
-                                {group.purchaseOrderId && (
-                                  <button
-                                    type="button"
-                                    className={secondaryBtn}
-                                    onClick={() => navigateTo(`/invoices?purchaseOrderId=${encodeURIComponent(group.purchaseOrderId!)}`)}
-                                  >
-                                    {group.receiptStatus === 'COMPLETE' ? 'Lihat faktur' : 'Terima faktur'}
-                                  </button>
-                                )}
-                              </div>
-                              <details className="w-full text-sm">
-                                <summary className="inline-flex min-h-8 cursor-pointer items-center font-semibold text-action underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action">Lihat rincian SP</summary>
-                                <ul className="mt-2 divide-y divide-line border-y border-line">
-                                  {group.items.map((item) => (
-                                    <li key={`${item.offerVersionId}:${item.medicineId}`} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
-                                      <span>{item.medicineName} · {formatNumberId(item.orderedBaseQty)} {item.baseUnit}</span>
-                                      <span className="tabular-nums">{formatNumberId(item.quantityPacks)} {item.packageLabel} × {formatRupiah(item.pricePerPack)}</span>
-                                      {item.receivedPacks !== undefined && (
-                                        <span className="basis-full text-ink-soft">
-                                          {formatNumberId(item.receivedPacks)} {item.packageLabel} diterima · {formatNumberId(item.remainingPacks ?? 0)} menunggu
-                                        </span>
-                                      )}
-                                    </li>
-                                  ))}
-                                </ul>
-                              </details>
-                            </li>
-                          ))}
-                          {request.groups.length === 0 && <li className="py-3 text-sm text-ink-soft">Penerbitan sedang diproses. Muat ulang Pesanan terbaru untuk melihat hasil per PBF.</li>}
-                        </ul>
-                        {firstRemaining && (
-                          <button type="button" className={secondaryBtn} onClick={() => navigateTo(`/marketplace?${new URLSearchParams({
-                            origin: request.origin,
-                            requestId: request.requestId,
-                            medicineId: firstRemaining.medicineId,
-                            requestedBaseQty: String(firstRemaining.notOrderedBaseQty),
-                          })}`)}>
-                            Tinjau sisa {formatNumberId(firstRemaining.notOrderedBaseQty)} {firstRemaining.baseUnit}
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                  {marketplaceRequests.length === 0 && !ordersError && (
-                    <li className="px-4 py-4 text-sm text-ink-muted">Belum ada kebutuhan Marketplace PBF yang diterbitkan.</li>
-                  )}
-                </ul>
-                <h3 className="mt-5 text-sm font-semibold text-ink">Pesanan manual</h3>
                 <ul className="mt-4 divide-y divide-line rounded-panel border border-line bg-surface">
-                  {orders.filter((order) => !order.marketplaceRequestId).map((order) => (
+                  {orders.map((order) => (
                     <li
                       key={order.id}
                       className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
@@ -1205,7 +1081,7 @@ export function ParetoDefektaPage({
                       </div>
                     </li>
                   ))}
-                  {orders.every((order) => Boolean(order.marketplaceRequestId)) && !ordersError && (
+                  {orders.length === 0 && !ordersError && (
                     <li className="px-4 py-8 text-center text-sm text-ink-muted">
                       Belum ada surat pesanan yang tercatat.
                     </li>

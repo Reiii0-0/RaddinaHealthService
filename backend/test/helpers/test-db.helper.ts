@@ -1,4 +1,7 @@
-import { pgPool } from '../../src/db/index';
+import { sql } from 'drizzle-orm';
+import { db, pgPool } from '../../src/db/index';
+import { outletSchemaName } from '../../src/db/outlet-context';
+import { pharmacies, workspaceAccounts } from '../../src/db/outlets.schema';
 import { seedDatabase } from '../../src/db/seed';
 
 export function assertTestDatabase(databaseUrl = process.env.DATABASE_URL): void {
@@ -18,6 +21,14 @@ export async function resetAndSeedDatabase(): Promise<void> {
     throw new Error('Reset ditolak: koneksi pool tidak sesuai dengan DATABASE_URL pengujian.');
   }
   assertTestDatabase(connectedUrl);
+  await db.transaction(async (tx) => {
+    const outlets = await tx.select({ id: pharmacies.id }).from(pharmacies);
+    await tx.delete(workspaceAccounts);
+    await tx.delete(pharmacies);
+    for (const outlet of outlets) {
+      await tx.execute(sql`DROP SCHEMA ${sql.identifier(outletSchemaName(outlet.id))} CASCADE`);
+    }
+  });
   await seedDatabase();
 }
 

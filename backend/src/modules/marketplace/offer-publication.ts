@@ -7,7 +7,7 @@ import type {
   MarketplacePublicationReviewRowDto,
   PublishMarketplaceOfferImportRequestDto,
 } from '@shared/api-contracts';
-import type { MarketplaceOfferMappingSnapshot, supplierOfferVersions } from '../../db/schema';
+import type { MarketplaceOfferMappingSnapshot, supplierOfferVersions } from '../../db/operational.schema';
 import { normalizeCatalogUnit, type ProjectedImportRow } from './offer-import-mapping';
 import type { OfferSupplier, OfferVersion } from './offer-versions';
 

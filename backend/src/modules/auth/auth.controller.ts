@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
   Patch,
   Post,
   UseGuards,
@@ -13,6 +14,7 @@ import {
   AuthConfigDto,
   AuthTokenResponseDto,
   AuthUserDto,
+  StaffInvitationDetailsDto,
 } from '@shared/api-contracts';
 import {
   CurrentUser,
@@ -25,8 +27,11 @@ import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { RegisterDto } from './dto/register.dto';
 import { UpdateMyBioDto } from './dto/update-my-bio.dto';
+import { AcceptStaffInvitationRequestDto } from './dto/accept-staff-invitation.dto';
+import { CentralWorkspace } from '../../common/decorators/central-workspace.decorator';
 
 @Controller('api/v1/auth')
+@CentralWorkspace()
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
@@ -43,6 +48,27 @@ export class AuthController {
   @HttpCode(HttpStatus.CREATED)
   async register(@Body() dto: RegisterDto): Promise<AuthTokenResponseDto> {
     return this.authService.register(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Get('staff-invitations/:token')
+  @HttpCode(HttpStatus.OK)
+  async getStaffInvitation(
+    @Param('token') token: string,
+  ): Promise<StaffInvitationDetailsDto> {
+    return this.authService.getStaffInvitation(token);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('staff-invitations/:token/accept')
+  @HttpCode(HttpStatus.CREATED)
+  async acceptStaffInvitation(
+    @Param('token') token: string,
+    @Body() dto: AcceptStaffInvitationRequestDto,
+  ): Promise<AuthTokenResponseDto> {
+    return this.authService.acceptStaffInvitation(token, dto.password);
   }
 
   @Public()

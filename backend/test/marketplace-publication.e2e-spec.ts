@@ -23,7 +23,7 @@ import {
   supplierOfferVersions,
   supplierProducts,
   suppliers,
-} from '../src/db/schema';
+} from '../src/db/operational.schema';
 import { configureApp } from '../src/main';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
 
@@ -463,6 +463,89 @@ describe('PR-03 Marketplace publication and offer selection', () => {
       .expect(200);
     expect(result.body.state).toBe('COMPLETE');
     expect(result.body.warnings.map((warning: { code: string }) => warning.code)).toContain('AVAILABILITY_UNCONFIRMED');
+  });
+
+  it('returns consistent catalog and PBF counts with stable filtered pagination', async () => {
+    await publishOne(supplierAId, {
+      supplierSku: 'DIRECTORY-AVAILABLE',
+      availablePacks: 60,
+      observedAt: '2026-12-16T03:00:00.000Z',
+    }, 'directory-available');
+    await publishOne(supplierBId, {
+      supplierSku: 'DIRECTORY-ZERO',
+      availablePacks: 0,
+      observedAt: '2026-12-17T03:00:00.000Z',
+    }, 'directory-zero');
+    const directorySupplierIds = [supplierAId, supplierBId];
+    for (let index = 1; index <= 9; index++) {
+      const [supplier] = await db.insert(suppliers).values({
+        code: `MVP-DIRECTORY-${String(index).padStart(2, '0')}`,
+        name: `PBF Direktori ${String(index).padStart(2, '0')}`,
+        email: `directory-${index}@example.invalid`,
+        phone: `0800000000${String(index).padStart(2, '0')}`,
+        izinPbfNo: `IZIN-DIREKTORI-${index}`,
+        address: `Alamat uji direktori ${index}`,
+      }).returning({ id: suppliers.id });
+      directorySupplierIds.push(supplier.id);
+      await publishOne(supplier.id, {
+        supplierSku: `DIRECTORY-${String(index).padStart(2, '0')}`,
+      }, `directory-${index}`);
+    }
+
+    const catalog = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.CATALOG)
+      .query({ q: 'MVP-MARKETPLACE-PR03', availability: 'ALL', limit: 10 })
+      .set('Authorization', `Bearer ${owner}`)
+      .expect(200);
+    expect(catalog.body.meta).toMatchObject({ totalItems: 1, page: 1, limit: 10 });
+    expect(catalog.body.items[0]).toMatchObject({ offerCount: 11, supplierCount: 11 });
+    expect(catalog.body.items[0].referenceOffer.selectable).toBe(true);
+    expect(catalog.body.items[0].referenceOffer.supplierId).not.toBe(supplierBId);
+
+    const selectableCatalog = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.CATALOG)
+      .query({ q: 'MVP-MARKETPLACE-PR03', availability: 'SELECTABLE' })
+      .set('Authorization', `Bearer ${pharmacist}`)
+      .expect(200);
+    expect(selectableCatalog.body.items[0]).toMatchObject({ offerCount: 10, supplierCount: 10 });
+
+    const firstPage = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.SUPPLIER_DIRECTORY)
+      .query({ productQ: 'MVP-MARKETPLACE-PR03', sort: 'name', page: 1, limit: 10 })
+      .set('Authorization', `Bearer ${owner}`)
+      .expect(200);
+    expect(firstPage.body.meta).toMatchObject({ totalItems: 11, page: 1, limit: 10, totalPages: 2 });
+    expect(firstPage.body.items).toHaveLength(10);
+
+    const secondPage = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.SUPPLIER_DIRECTORY)
+      .query({ productQ: 'MVP-MARKETPLACE-PR03', sort: 'name', page: 2, limit: 10 })
+      .set('Authorization', `Bearer ${owner}`)
+      .expect(200);
+    expect(secondPage.body.meta).toMatchObject({ totalItems: 11, page: 2, limit: 10, totalPages: 2 });
+    expect(secondPage.body.items).toHaveLength(1);
+    const pagedSupplierIds = [...firstPage.body.items, ...secondPage.body.items].map((item: { supplierId: string }) => item.supplierId);
+    expect(new Set(pagedSupplierIds).size).toBe(11);
+    expect(new Set(pagedSupplierIds)).toEqual(new Set(directorySupplierIds));
+    const supplierNames = [...firstPage.body.items, ...secondPage.body.items].map((item: { supplierName: string }) => item.supplierName);
+    expect(supplierNames).toEqual([...supplierNames].sort((left, right) => left.localeCompare(right, 'id')));
+
+    const blocked = await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.SUPPLIER_DIRECTORY)
+      .query({ productQ: 'MVP-MARKETPLACE-PR03', availability: 'BLOCKED' })
+      .set('Authorization', `Bearer ${owner}`)
+      .expect(200);
+    expect(blocked.body.meta.totalItems).toBe(1);
+    expect(blocked.body.items[0]).toMatchObject({ supplierId: supplierBId, offerCount: 1, selectableOfferCount: 0, blockedReason: 'OUT_OF_STOCK' });
+
+    await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.CATALOG)
+      .set('Authorization', `Bearer ${cashier}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(API_ROUTES.MARKETPLACE.SUPPLIER_DIRECTORY)
+      .set('Authorization', `Bearer ${cashier}`)
+      .expect(403);
   });
 
   it('soft-deactivates a medicine retained by a published historical offer after its SKU is remapped', async () => {

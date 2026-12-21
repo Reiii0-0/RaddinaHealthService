@@ -5,7 +5,7 @@ import type {
   MarketplaceOfferPreviousPackageDto,
   MarketplaceOfferRowMappingDto,
 } from '@shared/api-contracts';
-import type { MarketplaceOfferMappingSnapshot, SupplierProductRow } from '../../db/schema';
+import type { MarketplaceOfferMappingSnapshot, SupplierProductRow } from '../../db/operational.schema';
 
 type OfferRow = Pick<MarketplaceOfferImportRowDto, 'sourceLine' | 'rawCells' | 'issues' | 'values'>;
 type OfferValues = NonNullable<OfferRow['values']>;

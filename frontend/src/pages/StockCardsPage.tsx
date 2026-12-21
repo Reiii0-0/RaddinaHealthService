@@ -65,7 +65,7 @@ export const StockCardsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+      <header className="rhs-page-heading">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Kartu stok</h1>
           <p className="mt-1 text-sm text-ink-soft">
@@ -82,18 +82,19 @@ export const StockCardsPage: React.FC = () => {
           <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin text-action' : ''}`} />
           <span>Segarkan catatan</span>
         </button>
-      </div>
+      </header>
 
-      <div className="flex items-center gap-2.5 rounded-control border border-line bg-sunken px-4 py-3 text-xs text-ink-soft">
+      <div className="flex items-start gap-2.5 text-sm text-ink-soft">
         <Lock className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
         <span>
-          Kartu stok bersifat permanen. Catatan mutasi tidak dapat diubah atau dihapus untuk menjaga keabsahan audit persediaan farmasi.
+          Catatan mutasi bersifat permanen agar riwayat stok dapat diaudit.
         </span>
       </div>
 
       {/* Baris Filter Utama */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-[220px] flex-1">
+      <div className="grid gap-3 rounded-control bg-sunken px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-0 flex-[1_1_16rem]">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           <input
             type="text"
@@ -122,10 +123,10 @@ export const StockCardsPage: React.FC = () => {
           <option value="OUT_SALE">Keluar penjualan kasir</option>
           <option value="ADJUSTMENT">Penyesuaian stok</option>
         </select>
-      </div>
+        </div>
 
       {/* Filter Tanggal Terlipat */}
-      <details className="rounded-control border border-line bg-surface px-4 py-2.5 text-sm">
+      <details className="border-t border-line pt-2 text-sm">
         <summary className="w-fit cursor-pointer py-1 font-semibold text-action">
           Filter rentang tanggal{(dateFrom || dateTo) ? ' (aktif)' : ''}
         </summary>
@@ -169,6 +170,7 @@ export const StockCardsPage: React.FC = () => {
           )}
         </div>
       </details>
+      </div>
 
       {loadError && (
         <div
@@ -277,8 +279,8 @@ export const StockCardsPage: React.FC = () => {
 
       {/* Tampilan Desktop (md+): Tabel Semantik Penuh Rata Kanan untuk Angka */}
       <div className="hidden overflow-hidden rounded-panel border border-line bg-surface md:block">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1000px] text-left text-sm">
+        <div className="rhs-table-scroll" role="region" aria-label="Tabel mutasi stok" tabIndex={0}>
+          <table className="rhs-data-table w-full min-w-[880px] text-left">
             <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
               <tr className="h-10 text-xs font-semibold">
                 <th scope="col" className="px-4 py-2">Waktu</th>

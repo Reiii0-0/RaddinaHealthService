@@ -4,7 +4,7 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 export default defineConfig({
-  schema: './src/db/schema.ts',
+  schema: ['./src/db/operational.schema.ts', './src/db/medicine-kfa.schema.ts', './src/db/prescription-simulations.schema.ts', './src/db/outlets.schema.ts', './src/db/notification-history.schema.ts'],
   out: './drizzle',
   dialect: 'postgresql',
   dbCredentials: {

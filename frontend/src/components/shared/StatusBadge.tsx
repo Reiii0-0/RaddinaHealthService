@@ -87,10 +87,10 @@ function getToneMeta(tone: SemanticTone, label: string): BadgeVisualMeta {
     case 'success':
       return {
         label,
-        bgHex: '#B6D8C0',
-        textHex: '#202E26',
-        borderHex: '#716953',
-        dotHex: '#234436',
+        bgHex: '#DFF1E7',
+        textHex: '#12231E',
+        borderHex: '#9BAEA3',
+        dotHex: '#085645',
         className: 'bg-selected text-ink border-line-input',
       };
     case 'warning':
@@ -98,7 +98,7 @@ function getToneMeta(tone: SemanticTone, label: string): BadgeVisualMeta {
         label,
         bgHex: '#ECDBBC',
         textHex: '#7A3E0C',
-        borderHex: '#716953',
+        borderHex: '#C2610F',
         dotHex: '#C2610F',
         className: 'bg-cream text-warn-ink border-line-input',
       };
@@ -115,28 +115,28 @@ function getToneMeta(tone: SemanticTone, label: string): BadgeVisualMeta {
       return {
         label,
         bgHex: '#C8D9BF',
-        textHex: '#202E26',
-        borderHex: '#716953',
-        dotHex: '#234436',
+        textHex: '#12231E',
+        borderHex: '#9BAEA3',
+        dotHex: '#085645',
         className: 'bg-sage text-ink border-line-input',
       };
     case 'ink':
       return {
         label,
-        bgHex: '#234436',
-        textHex: '#FFFBF3',
-        borderHex: '#234436',
-        dotHex: '#DCE7DA',
+        bgHex: '#073D34',
+        textHex: '#F7FCF9',
+        borderHex: '#073D34',
+        dotHex: '#DEF5E9',
         className: 'bg-action text-white border-action',
       };
     case 'neutral':
     default:
       return {
         label,
-        bgHex: '#E5D4B9',
-        textHex: '#49574D',
-        borderHex: '#716953',
-        dotHex: '#716953',
+        bgHex: '#EAF2ED',
+        textHex: '#405A4F',
+        borderHex: '#DCE8E1',
+        dotHex: '#53685E',
         className: 'bg-sunken text-ink-soft border-line',
       };
   }
@@ -217,10 +217,10 @@ export function StatusBadge({
   } else {
     meta = {
       label: label || String(status || ''),
-      bgHex: '#E5D4B9',
-      textHex: '#202E26',
-      borderHex: '#716953',
-      dotHex: '#716953',
+      bgHex: '#EAF2ED',
+      textHex: '#12231E',
+      borderHex: '#DCE8E1',
+      dotHex: '#53685E',
       className: 'bg-sunken text-ink border-line',
     };
   }
@@ -229,8 +229,8 @@ export function StatusBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-normal ${
-        compact ? 'h-5 px-2 text-[11px]' : 'h-6'
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-control border px-2 py-0.5 text-xs font-semibold leading-normal ${
+        compact ? 'min-h-5' : 'min-h-6'
       } ${meta.className} ${className}`}
       aria-label={typeof displayContent === 'string' ? displayContent : undefined}
     >
@@ -243,7 +243,7 @@ export function StatusBadge({
           aria-hidden="true"
         />
       ) : null}
-      <span className="truncate">{displayContent}</span>
+      <span className="min-w-0 wrap-break-word">{displayContent}</span>
     </span>
   );
 }

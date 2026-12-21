@@ -1,18 +1,17 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, countDistinct, desc, eq, gte, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, countDistinct, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { FinancialReportDto, ParetoItemAnalyticsDto } from '@shared/api-contracts';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import {
   medicines,
   expenseEntries,
   pbfInvoices,
-  saleItemBatchAllocations,
-  saleItems,
   salesTransactions,
   suppliers,
   users,
 } from '../../db/schema';
 import { ParetoEngine } from './pareto.engine';
+import { financialSalesLines } from './report-period';
 
 export interface ParetoRecalculateResponse {
   message: string;
@@ -41,42 +40,7 @@ export class AnalyticsService {
   }
 
   async getFinancialReport(dateFrom: string, dateTo: string): Promise<FinancialReportDto> {
-    const fromInstant = sql`(${dateFrom}::timestamp AT TIME ZONE 'Asia/Jakarta')`;
-    const untilInstant = sql`((${dateTo}::date + 1)::timestamp AT TIME ZONE 'Asia/Jakarta')`;
-    const saleDateConditions = and(
-      gte(salesTransactions.createdAt, fromInstant),
-      lt(salesTransactions.createdAt, untilInstant),
-    );
-
-    // Round each sale item's batch-allocated cost to whole Rupiah before aggregating.
-    // The allocation snapshot preserves the purchase cost that applied at the sale time.
-    const allocationCosts = this.db
-      .select({
-        saleItemId: saleItemBatchAllocations.saleItemId,
-        costOfGoodsSold: sql<number>`round(coalesce(sum(${saleItemBatchAllocations.allocatedBaseQty} * ${saleItemBatchAllocations.unitCostPriceSnapshot}), 0))`.as('cost_of_goods_sold'),
-      })
-      .from(saleItemBatchAllocations)
-      .innerJoin(saleItems, eq(saleItemBatchAllocations.saleItemId, saleItems.id))
-      .innerJoin(salesTransactions, eq(saleItems.saleId, salesTransactions.id))
-      .where(saleDateConditions)
-      .groupBy(saleItemBatchAllocations.saleItemId)
-      .as('allocation_costs');
-
-    const lines = this.db
-      .select({
-        saleId: saleItems.saleId,
-        medicineId: saleItems.medicineId,
-        revenue: saleItems.subtotal,
-        quantityBase: saleItems.totalBaseQty,
-        costOfGoodsSold: sql<number>`coalesce(${allocationCosts.costOfGoodsSold}, 0)`.as('cost_of_goods_sold'),
-        businessDate: sql<string>`(${salesTransactions.createdAt} AT TIME ZONE 'Asia/Jakarta')::date::text`.as('business_date'),
-      })
-      .from(saleItems)
-      .innerJoin(salesTransactions, eq(saleItems.saleId, salesTransactions.id))
-      .leftJoin(allocationCosts, eq(allocationCosts.saleItemId, saleItems.id))
-      .where(saleDateConditions)
-      .as('sale_lines');
-
+    const { lines, saleDateConditions } = financialSalesLines(this.db, dateFrom, dateTo);
     const expenseDateConditions = and(gte(expenseEntries.expenseDate, dateFrom), lte(expenseEntries.expenseDate, dateTo));
     const [summaryRows, dailyRows, paymentRows, productRows, purchaseRows, liabilityRows, invoiceRows, expenseSummaryRows, expenseRows] = await Promise.all([
       this.db.select({

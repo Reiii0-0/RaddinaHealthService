@@ -262,7 +262,9 @@ export const PbfInvoicesPage: React.FC = () => {
 
   const handleRemoveItemRow = (idx: number) => {
     if (items.length <= 1) return;
-    setItems((prev) => prev.filter((_, i) => i !== idx));
+    const remainingItems = items.filter((_, i) => i !== idx);
+    setItems(remainingItems);
+    if (validationErrors.length) setValidationErrors(collectValidationErrors(remainingItems));
   };
 
   const handleItemChange = <K extends keyof CreateInvoiceItemInputDto>(
@@ -295,7 +297,7 @@ export const PbfInvoicesPage: React.FC = () => {
     }
   };
 
-  const collectValidationErrors = (): ValidationErrorItem[] => {
+  const collectValidationErrors = (invoiceItems = items): ValidationErrorItem[] => {
     const errors: ValidationErrorItem[] = [];
     if (!supplierId) {
       errors.push({ fieldId: 'inv-sup', message: 'Pilih pemasok PBF terlebih dahulu.' });
@@ -315,7 +317,7 @@ export const PbfInvoicesPage: React.FC = () => {
       });
     }
 
-    items.forEach((it, idx) => {
+    invoiceItems.forEach((it, idx) => {
       const rowNum = idx + 1;
       if (!it.medicineId) {
         errors.push({
@@ -411,6 +413,9 @@ export const PbfInvoicesPage: React.FC = () => {
       setSavedInvoice((prev) => (prev ? { ...prev, scanUploaded: true } : prev));
       toast.success(`Pindai faktur ${savedInvoice.invoiceNumber} berhasil diunggah.`);
       loadInitialData();
+    } catch (failure) {
+      const detail = failure instanceof Error ? ` ${failure.message}` : '';
+      throw new Error(`Faktur tersimpan. Unggah ulang berkas pindai pada faktur ini.${detail}`);
     } finally {
       setIsUploadingAfterSave(false);
     }
@@ -490,7 +495,16 @@ export const PbfInvoicesPage: React.FC = () => {
     setScanViewerInvoice(null);
   };
 
-  const invalidFieldIds = new Set(validationErrors.map((err) => err.fieldId));
+  const fieldErrors = new Map(validationErrors.map(({ fieldId, message }) => [fieldId, message]));
+  const fieldErrorId = (fieldId: string) => fieldErrors.has(fieldId) ? `${fieldId}-error` : undefined;
+  const renderItemError = (fieldId: string) => {
+    const message = fieldErrors.get(fieldId);
+    return message && (
+      <p id={fieldErrorId(fieldId)} className="mt-1 text-xs text-danger-ink">
+        {message.replace(/^Baris \d+: /, '')}
+      </p>
+    );
+  };
 
   const totalCalculatedAmount = items.reduce(
     (sum, it) => sum + (it.qtyInUom || 0) * (it.purchasePricePerUom || 0),
@@ -499,7 +513,7 @@ export const PbfInvoicesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+      <div className="rhs-page-heading">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Faktur masuk</h1>
           <p className="mt-1 text-sm text-ink-soft">
@@ -544,16 +558,16 @@ export const PbfInvoicesPage: React.FC = () => {
         />
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="flex items-center gap-2 text-sm text-ink-soft">
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="flex min-h-9 items-center gap-2 text-sm text-ink-soft">
           Status pembayaran
-          <select value={paymentFilter} onChange={(event) => { setPaymentFilter(event.target.value as 'ALL' | 'UNPAID' | 'PAID'); setPage(1); }} className="h-10 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none" aria-label="Filter status pembayaran faktur">
+          <select value={paymentFilter} onChange={(event) => { setPaymentFilter(event.target.value as 'ALL' | 'UNPAID' | 'PAID'); setPage(1); }} className="h-9 rounded-control border border-line-input bg-surface px-3 text-sm text-ink focus:border-action focus:outline-none" aria-label="Filter status pembayaran faktur">
             <option value="ALL">Semua status</option>
             <option value="UNPAID">Belum lunas</option>
             <option value="PAID">Lunas</option>
           </select>
         </label>
-        {paymentFilter !== 'ALL' && <button type="button" onClick={() => setPaymentFilter('ALL')} className="min-h-10 rounded-control px-3 text-sm font-semibold text-action hover:bg-hover">Hapus filter</button>}
+        {paymentFilter !== 'ALL' && <button type="button" onClick={() => { setPaymentFilter('ALL'); setPage(1); }} className="min-h-9 rounded-control px-3 text-sm font-semibold text-action hover:bg-hover">Hapus filter</button>}
       </div>
 
       {loadError && (
@@ -568,7 +582,7 @@ export const PbfInvoicesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Tampilan Ponsel (< md) */}
+      {/* Tampilan ponsel */}
       <div className="overflow-hidden rounded-panel border border-line bg-surface md:hidden">
         {isLoading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
@@ -585,40 +599,52 @@ export const PbfInvoicesPage: React.FC = () => {
               <article key={inv.id} className="space-y-2.5 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h2 className="break-all font-mono text-sm font-semibold text-ink">
+                    <h2 className="[overflow-wrap:anywhere] font-mono text-sm font-semibold text-ink">
                       {inv.invoiceNumber}
                     </h2>
                     <p className="mt-0.5 text-xs text-ink-soft">
                       {inv.supplierName || 'Pemasok terdaftar'}
                     </p>
                   </div>
-                  {inv.scanFilePath ? (
-                    <span className="shrink-0 rounded-full border border-line-input bg-selected px-2.5 py-0.5 text-xs font-semibold text-ink">
-                      Ada pindai
-                    </span>
-                  ) : (
-                    <span className="shrink-0 rounded-full border border-line-input bg-cream px-2.5 py-0.5 text-xs font-semibold text-warn-ink">
-                      Belum dipindai
-                    </span>
-                  )}
                 </div>
 
                 <dl className="grid grid-cols-2 gap-2 text-xs">
-                  <div>
+                  <div className="col-span-2">
                     <dt className="text-ink-muted">Total tagihan</dt>
                     <dd className="mt-0.5 text-sm font-semibold tabular-nums text-ink">
                       {formatRupiah(inv.totalAmount)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-ink-muted">Tanggal / Jatuh tempo</dt>
-                    <dd className="mt-0.5 tabular-nums text-ink-soft">
-                      {formatDateId(inv.invoiceDate)} / {formatDateId(inv.dueDate)}
+                    <dt className="text-ink-muted">Jatuh tempo</dt>
+                    <dd className="mt-0.5 whitespace-nowrap tabular-nums text-ink-soft">
+                      {formatDateId(inv.dueDate)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-muted">Tanggal faktur</dt>
+                    <dd className="mt-0.5 whitespace-nowrap tabular-nums text-ink-soft">
+                      {formatDateId(inv.invoiceDate)}
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-ink-muted">Pembayaran</dt>
+                    <dd className={inv.paymentStatus === 'PAID' ? 'mt-0.5 font-semibold text-action' : 'mt-0.5 font-semibold text-warn-ink'}>
+                      {inv.paymentStatus === 'PAID' ? 'Lunas' : 'Belum lunas'}
                     </dd>
                   </div>
                 </dl>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+                  {inv.scanFilePath ? (
+                    <span className="rounded-full border border-line-input bg-selected px-2.5 py-0.5 text-xs font-semibold text-ink">
+                      Ada pindai
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-line-input bg-cream px-2.5 py-0.5 text-xs font-semibold text-warn-ink">
+                      Belum ada pindai
+                    </span>
+                  )}
                   {inv.scanFilePath && (
                     <button
                       type="button"
@@ -655,25 +681,32 @@ export const PbfInvoicesPage: React.FC = () => {
         />
       </div>
 
-      {/* Tampilan Desktop (md+) */}
+      {/* Tampilan desktop */}
       <div className="hidden overflow-hidden rounded-panel border border-line bg-surface md:block">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[960px] text-left text-sm">
+        <div className="rhs-table-scroll" role="region" aria-label="Daftar faktur masuk" tabIndex={0}>
+          <table className="rhs-data-table w-full min-w-[900px] table-fixed text-left">
+            <colgroup>
+              <col className="w-[26%]" />
+              <col className="w-[12%]" />
+              <col className="w-[12%]" />
+              <col className="w-[17%]" />
+              <col className="w-[13%]" />
+              <col className="w-[20%]" />
+            </colgroup>
             <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
               <tr className="h-10 text-xs font-semibold">
-                <th scope="col" className="px-4 py-2">Nomor faktur</th>
-                <th scope="col" className="px-3 py-2">Pemasok PBF</th>
+                <th scope="col" className="px-4 py-2">Faktur dan pemasok</th>
                 <th scope="col" className="px-3 py-2">Tanggal faktur</th>
                 <th scope="col" className="px-3 py-2">Jatuh tempo</th>
                 <th scope="col" className="px-3 py-2 text-right">Total tagihan</th>
-                <th scope="col" className="px-3 py-2 text-center">Status pindai</th>
-                <th scope="col" className="px-4 py-2 text-right">Aksi</th>
+                <th scope="col" className="px-3 py-2">Pembayaran</th>
+                <th scope="col" className="px-3 py-2">Lampiran pindai</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-ink">
               {isLoading ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center text-ink-muted">
+                  <td colSpan={6} className="py-16 text-center text-ink-muted">
                     <div className="flex items-center justify-center gap-2">
                       <RefreshCw className="h-4 w-4 animate-spin text-action" />
                       <span>Memuat riwayat faktur...</span>
@@ -682,68 +715,79 @@ export const PbfInvoicesPage: React.FC = () => {
                 </tr>
               ) : invoices.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center text-ink-muted">
+                  <td colSpan={6} className="py-16 text-center text-ink-muted">
                     Belum ada riwayat faktur masuk. Pilih Terima faktur untuk mencatat penerimaan obat.
                   </td>
                 </tr>
               ) : (
                 invoices.map((inv) => (
-                  <tr key={inv.id} className="h-12 transition-colors hover:bg-hover">
-                    <td className="px-4 py-2 font-mono font-semibold text-ink">
-                      {inv.invoiceNumber}
+                  <tr key={inv.id} className="transition-colors hover:bg-hover">
+                    <td className="px-4 py-2 align-top">
+                      <p className="[overflow-wrap:anywhere] font-mono text-xs font-semibold text-ink">
+                        {inv.invoiceNumber}
+                      </p>
+                      <p className="mt-0.5 text-xs font-medium leading-4 text-ink-soft [overflow-wrap:anywhere]">
+                        {inv.supplierName || 'Pemasok terdaftar'}
+                      </p>
                     </td>
 
-                    <td className="px-3 py-2 font-medium text-ink-soft">
-                      {inv.supplierName || 'Pemasok terdaftar'}
-                    </td>
-
-                    <td className="px-3 py-2 tabular-nums text-ink-muted">
+                    <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums text-ink-muted">
                       {formatDateId(inv.invoiceDate)}
                     </td>
 
-                    <td className="px-3 py-2 tabular-nums text-ink-muted">
+                    <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums text-ink-muted">
                       {formatDateId(inv.dueDate)}
                     </td>
 
-                    <td className="px-3 py-2 text-right font-semibold tabular-nums text-ink">
+                    <td className="whitespace-nowrap px-3 py-2 text-right align-top font-semibold tabular-nums text-ink">
                       {formatRupiah(inv.totalAmount)}
                     </td>
 
-                    <td className="px-3 py-2 text-center">
+                    <td className="whitespace-nowrap px-3 py-2 align-top font-medium text-ink">{inv.paymentStatus === 'PAID' ? 'Lunas' : 'Belum lunas'}</td>
+                    <td className="px-3 py-2 align-top">
                       {inv.scanFilePath ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-line-input bg-selected px-2.5 py-0.5 text-xs font-semibold text-ink">
-                          Ada berkas
-                        </span>
+                        <>
+                          <span className="inline-flex items-center rounded-full border border-line-input bg-selected px-2 py-0.5 text-[11px] font-semibold text-ink">
+                            Ada pindai
+                          </span>
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenScanViewer(inv)}
+                              className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-control border border-line-input bg-selected px-2 py-1 text-[11px] font-semibold text-ink hover:bg-hover"
+                            >
+                              <Eye className="h-3.5 w-3.5 text-action" />
+                              <span>Lihat pindai</span>
+                            </button>
+                            {isManager && (
+                              <button
+                                type="button"
+                                onClick={() => setUploadInvoice(inv)}
+                                className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-control border border-line-input bg-surface px-2 py-1 text-[11px] font-semibold text-ink hover:bg-hover"
+                              >
+                                <Upload className="h-3.5 w-3.5 text-action" />
+                                <span>Ganti pindai</span>
+                              </button>
+                            )}
+                          </div>
+                        </>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-line-input bg-cream px-2.5 py-0.5 text-xs font-semibold text-warn-ink">
-                          Belum dipindai
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-2 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        {inv.scanFilePath && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenScanViewer(inv)}
-                            className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-selected px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
-                          >
-                            <Eye className="h-3.5 w-3.5 text-action" />
-                            <span>Lihat pindai</span>
-                          </button>
-                        )}
-                        {isManager && (
+                        <>
+                          <span className="inline-flex items-center rounded-full border border-line-input bg-cream px-2 py-0.5 text-[11px] font-semibold text-warn-ink">
+                            Belum ada pindai
+                          </span>
+                          {isManager && (
                           <button
                             type="button"
                             onClick={() => setUploadInvoice(inv)}
-                            className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
+                            className="mt-1 inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-control border border-line-input bg-surface px-2 py-1 text-[11px] font-semibold text-ink hover:bg-hover"
                           >
                             <Upload className="h-3.5 w-3.5 text-action" />
-                            <span>{inv.scanFilePath ? 'Ganti pindai' : 'Unggah pindai'}</span>
+                            <span>Unggah pindai</span>
                           </button>
-                        )}
-                      </div>
+                          )}
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -772,7 +816,7 @@ export const PbfInvoicesPage: React.FC = () => {
           closeDisabled={isSubmitting || isUploadingAfterSave}
         >
           <div className="flex max-h-[92vh] w-full flex-col overflow-hidden bg-surface text-ink">
-            <div className="flex items-center justify-between border-b border-line px-6 py-4">
+            <div className="flex items-start justify-between gap-3 border-b border-line bg-sunken px-4 py-4 sm:px-6">
               <div>
                 <h2 id="worksheet-title" className="text-lg font-semibold text-ink">
                   Lembar penerimaan faktur PBF
@@ -785,7 +829,7 @@ export const PbfInvoicesPage: React.FC = () => {
                 type="button"
                 disabled={isSubmitting || isUploadingAfterSave}
                 onClick={handleCloseWorksheet}
-                className="flex h-9 w-9 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
                 aria-label="Tutup lembar kerja"
               >
                 <X className="h-4 w-4" />
@@ -895,11 +939,11 @@ export const PbfInvoicesPage: React.FC = () => {
                       <select
                         id="inv-sup"
                         required
-                        aria-invalid={invalidFieldIds.has('inv-sup')}
+                        aria-invalid={fieldErrors.has('inv-sup')}
                         value={supplierId}
                         onChange={(e) => setSupplierId(e.target.value)}
                         className={`mt-1 h-10 w-full rounded-control border bg-surface px-3 text-xs text-ink focus:border-action focus:outline-none ${
-                          invalidFieldIds.has('inv-sup') ? 'border-danger' : 'border-line-input'
+                          fieldErrors.has('inv-sup') ? 'border-danger' : 'border-line-input'
                         }`}
                       >
                         <option value="">Pilih pemasok PBF...</option>
@@ -919,12 +963,12 @@ export const PbfInvoicesPage: React.FC = () => {
                         id="inv-num"
                         type="text"
                         required
-                        aria-invalid={invalidFieldIds.has('inv-num')}
+                        aria-invalid={fieldErrors.has('inv-num')}
                         value={invoiceNumber}
                         onChange={(e) => setInvoiceNumber(e.target.value)}
                         placeholder="Contoh: INV-KF-2026-001"
                         className={`mt-1 h-10 w-full rounded-control border bg-surface px-3 font-mono text-xs text-ink focus:border-action focus:outline-none ${
-                          invalidFieldIds.has('inv-num') ? 'border-danger' : 'border-line-input'
+                          fieldErrors.has('inv-num') ? 'border-danger' : 'border-line-input'
                         }`}
                       />
                     </div>
@@ -937,11 +981,11 @@ export const PbfInvoicesPage: React.FC = () => {
                         id="inv-date"
                         type="date"
                         required
-                        aria-invalid={invalidFieldIds.has('inv-date')}
+                        aria-invalid={fieldErrors.has('inv-date')}
                         value={invoiceDate}
                         onChange={(e) => setInvoiceDate(e.target.value)}
                         className={`mt-1 h-10 w-full rounded-control border bg-surface px-2.5 tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
-                          invalidFieldIds.has('inv-date') ? 'border-danger' : 'border-line-input'
+                          fieldErrors.has('inv-date') ? 'border-danger' : 'border-line-input'
                         }`}
                       />
                     </div>
@@ -954,11 +998,11 @@ export const PbfInvoicesPage: React.FC = () => {
                         id="inv-due"
                         type="date"
                         required
-                        aria-invalid={invalidFieldIds.has('inv-due')}
+                        aria-invalid={fieldErrors.has('inv-due')}
                         value={dueDate}
                         onChange={(e) => setDueDate(e.target.value)}
                         className={`mt-1 h-10 w-full rounded-control border bg-surface px-2.5 tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
-                          invalidFieldIds.has('inv-due') ? 'border-danger' : 'border-line-input'
+                          fieldErrors.has('inv-due') ? 'border-danger' : 'border-line-input'
                         }`}
                       />
                     </div>
@@ -1051,13 +1095,14 @@ export const PbfInvoicesPage: React.FC = () => {
                               <select
                                 id={`inv-item-med-${idx}`}
                                 required
-                                aria-invalid={invalidFieldIds.has(`inv-item-med-${idx}`)}
+                                aria-invalid={fieldErrors.has(`inv-item-med-${idx}`)}
+                                aria-describedby={fieldErrorId(`inv-item-med-${idx}`)}
                                 value={item.medicineId}
                                 onChange={(e) =>
                                   handleItemChange(idx, 'medicineId', e.target.value)
                                 }
                                 className={`h-9 w-full rounded-control border bg-surface px-2.5 text-xs text-ink focus:border-action focus:outline-none ${
-                                  invalidFieldIds.has(`inv-item-med-${idx}`)
+                                  fieldErrors.has(`inv-item-med-${idx}`)
                                     ? 'border-danger'
                                     : 'border-line-input'
                                 }`}
@@ -1069,6 +1114,7 @@ export const PbfInvoicesPage: React.FC = () => {
                                   </option>
                                 ))}
                               </select>
+                              {renderItemError(`inv-item-med-${idx}`)}
                             </div>
 
                             <div className="sm:col-span-3">
@@ -1081,13 +1127,14 @@ export const PbfInvoicesPage: React.FC = () => {
                               <select
                                 id={`inv-item-uom-${idx}`}
                                 required
-                                aria-invalid={invalidFieldIds.has(`inv-item-uom-${idx}`)}
+                                aria-invalid={fieldErrors.has(`inv-item-uom-${idx}`)}
+                                aria-describedby={fieldErrorId(`inv-item-uom-${idx}`)}
                                 value={item.uomUnitName}
                                 onChange={(e) =>
                                   handleItemChange(idx, 'uomUnitName', e.target.value)
                                 }
                                 className={`h-9 w-full rounded-control border bg-surface px-2 text-xs text-ink focus:border-action focus:outline-none ${
-                                  invalidFieldIds.has(`inv-item-uom-${idx}`)
+                                  fieldErrors.has(`inv-item-uom-${idx}`)
                                     ? 'border-danger'
                                     : 'border-line-input'
                                 }`}
@@ -1104,6 +1151,7 @@ export const PbfInvoicesPage: React.FC = () => {
                                   </option>
                                 )}
                               </select>
+                              {renderItemError(`inv-item-uom-${idx}`)}
                             </div>
 
                             <div className="sm:col-span-2">
@@ -1118,17 +1166,19 @@ export const PbfInvoicesPage: React.FC = () => {
                                 type="number"
                                 min={1}
                                 required
-                                aria-invalid={invalidFieldIds.has(`inv-item-qty-${idx}`)}
+                                aria-invalid={fieldErrors.has(`inv-item-qty-${idx}`)}
+                                aria-describedby={fieldErrorId(`inv-item-qty-${idx}`)}
                                 value={item.qtyInUom}
                                 onChange={(e) =>
                                   handleItemChange(idx, 'qtyInUom', Number(e.target.value))
                                 }
                                 className={`h-9 w-full rounded-control border bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
-                                  invalidFieldIds.has(`inv-item-qty-${idx}`)
+                                  fieldErrors.has(`inv-item-qty-${idx}`)
                                     ? 'border-danger'
                                     : 'border-line-input'
                                 }`}
                               />
+                              {renderItemError(`inv-item-qty-${idx}`)}
                             </div>
 
                             <div className="sm:col-span-2">
@@ -1143,7 +1193,8 @@ export const PbfInvoicesPage: React.FC = () => {
                                 type="number"
                                 min={0}
                                 required
-                                aria-invalid={invalidFieldIds.has(`inv-item-price-${idx}`)}
+                                aria-invalid={fieldErrors.has(`inv-item-price-${idx}`)}
+                                aria-describedby={fieldErrorId(`inv-item-price-${idx}`)}
                                 value={item.purchasePricePerUom}
                                 onChange={(e) =>
                                   handleItemChange(
@@ -1153,11 +1204,12 @@ export const PbfInvoicesPage: React.FC = () => {
                                   )
                                 }
                                 className={`h-9 w-full rounded-control border bg-surface px-2 text-right tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
-                                  invalidFieldIds.has(`inv-item-price-${idx}`)
+                                  fieldErrors.has(`inv-item-price-${idx}`)
                                     ? 'border-danger'
                                     : 'border-line-input'
                                 }`}
                               />
+                              {renderItemError(`inv-item-price-${idx}`)}
                             </div>
                           </div>
 
@@ -1173,18 +1225,20 @@ export const PbfInvoicesPage: React.FC = () => {
                                 id={`inv-item-batch-${idx}`}
                                 type="text"
                                 required
-                                aria-invalid={invalidFieldIds.has(`inv-item-batch-${idx}`)}
+                                aria-invalid={fieldErrors.has(`inv-item-batch-${idx}`)}
+                                aria-describedby={fieldErrorId(`inv-item-batch-${idx}`)}
                                 value={item.batchNumber}
                                 onChange={(e) =>
                                   handleItemChange(idx, 'batchNumber', e.target.value)
                                 }
                                 placeholder="Misal: B-2401"
                                 className={`h-9 w-full rounded-control border bg-surface px-2.5 font-mono text-xs text-ink focus:border-action focus:outline-none ${
-                                  invalidFieldIds.has(`inv-item-batch-${idx}`)
+                                  fieldErrors.has(`inv-item-batch-${idx}`)
                                     ? 'border-danger'
                                     : 'border-line-input'
                                 }`}
                               />
+                              {renderItemError(`inv-item-batch-${idx}`)}
                             </div>
 
                             <div className="sm:col-span-6">
@@ -1198,17 +1252,19 @@ export const PbfInvoicesPage: React.FC = () => {
                                 id={`inv-item-ed-${idx}`}
                                 type="date"
                                 required
-                                aria-invalid={invalidFieldIds.has(`inv-item-ed-${idx}`)}
+                                aria-invalid={fieldErrors.has(`inv-item-ed-${idx}`)}
+                                aria-describedby={fieldErrorId(`inv-item-ed-${idx}`)}
                                 value={item.expiryDate}
                                 onChange={(e) =>
                                   handleItemChange(idx, 'expiryDate', e.target.value)
                                 }
                                 className={`h-9 w-full rounded-control border bg-surface px-2.5 tabular-nums text-xs text-ink focus:border-action focus:outline-none ${
-                                  invalidFieldIds.has(`inv-item-ed-${idx}`)
+                                  fieldErrors.has(`inv-item-ed-${idx}`)
                                     ? 'border-danger'
                                     : 'border-line-input'
                                 }`}
                               />
+                              {renderItemError(`inv-item-ed-${idx}`)}
                             </div>
                           </div>
 

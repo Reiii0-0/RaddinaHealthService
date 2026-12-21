@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
 import type { JwtUserPayload } from '../../common';
 import {
@@ -26,10 +26,11 @@ import {
   supplierOfferVersions,
   suppliers,
   purchaseOrderItems,
+  marketplaceReferenceSnapshotRows,
   type MarketplacePurchaseReviewSnapshot,
   type MarketplaceOfferImportLineRow,
   type SupplierProductRow,
-} from '../../db/schema';
+} from '../../db/operational.schema';
 import { PurchaseOrdersService, type MarketplacePurchaseOrderItemSnapshot } from '../procurement/purchase-orders.service';
 import type { CreatePurchaseOrderDto } from '../procurement/dto/create-purchase-order.dto';
 import { InvoicesService } from '../invoices/invoices.service';
@@ -41,6 +42,11 @@ import type {
   MarketplaceOfferImportRowDto,
   MarketplaceOfferImportRowStatus,
   MarketplaceOffersResponseDto,
+  MarketplaceCatalogResponseDto,
+  MarketplaceReferenceSnapshotQueryDto,
+  MarketplaceReferenceSnapshotResponseDto,
+  MarketplaceDirectoryQueryDto,
+  MarketplaceSupplierDirectoryResponseDto,
   MarketplacePurchaseReviewRequestDto,
   MarketplacePurchaseReviewDto,
   MarketplacePurchaseRequestDto,
@@ -59,6 +65,7 @@ import type {
   ValidateMarketplaceSelectionResponseDto,
 } from '@shared/api-contracts';
 import { OfferCsvFileError, parseOfferCsv } from './offer-csv-parser';
+import { catalogPage, supplierDirectoryPage, type DirectoryOffer } from './marketplace-directory';
 import {
   createMappingSnapshot,
   findMappedConversion,
@@ -89,6 +96,7 @@ type ImportReader = Pick<DrizzleDB, 'select' | 'selectDistinctOn'>;
 type ParsedFields = Pick<MarketplaceOfferImportRowDto, 'rawCells' | 'values' | 'issues'>;
 type ProjectedRow = ProjectedImportRow & { id: string; publishedOfferVersionId: string | null };
 const READ_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+export const FARMACARE_REFERENCE_SNAPSHOT_KEY = 'farmacare-outlet-8947-2026-12-21';
 
 function skuLockKey(supplierId: string, sku: string): string {
   return JSON.stringify(['marketplace-supplier-product', supplierId, sku]);
@@ -1178,6 +1186,88 @@ export class MarketplaceService {
     };
   }
 
+  listSuppliers(query: MarketplaceDirectoryQueryDto): Promise<MarketplaceSupplierDirectoryResponseDto> {
+    return this.db.transaction(async (tx) =>
+      supplierDirectoryPage(await this.loadDirectoryOffers(tx, query.supplierId), query),
+    READ_SNAPSHOT);
+  }
+
+  listCatalog(query: MarketplaceDirectoryQueryDto): Promise<MarketplaceCatalogResponseDto> {
+    return this.db.transaction(async (tx) =>
+      catalogPage(await this.loadDirectoryOffers(tx, query.supplierId), query),
+    READ_SNAPSHOT);
+  }
+
+  listReferenceSnapshot(query: MarketplaceReferenceSnapshotQueryDto): Promise<MarketplaceReferenceSnapshotResponseDto> {
+    return this.db.transaction(async (tx) => {
+      const demoKey = 'rhs-order-demo-v1';
+      const base = inArray(marketplaceReferenceSnapshotRows.snapshotKey, [FARMACARE_REFERENCE_SNAPSHOT_KEY, demoKey]);
+      const hasDemoRows = sql<boolean>`bool_or(${marketplaceReferenceSnapshotRows.snapshotKey} = ${demoKey})`;
+      const suppliers = await tx.select({
+        name: marketplaceReferenceSnapshotRows.supplierNameRaw,
+        rowCount: count(),
+        demo: hasDemoRows,
+      }).from(marketplaceReferenceSnapshotRows).where(base)
+        .groupBy(marketplaceReferenceSnapshotRows.supplierNameRaw)
+        .orderBy(desc(hasDemoRows), asc(marketplaceReferenceSnapshotRows.supplierNameRaw));
+      const pattern = query.q ? `%${query.q.replace(/[\\%_]/gu, '\\$&')}%` : undefined;
+      const where = and(
+        base,
+        pattern ? sql`(${marketplaceReferenceSnapshotRows.productNameRaw} ILIKE ${pattern} OR ${marketplaceReferenceSnapshotRows.supplierNameRaw} ILIKE ${pattern})` : undefined,
+        query.supplierName ? eq(marketplaceReferenceSnapshotRows.supplierNameRaw, query.supplierName) : undefined,
+        query.productName ? sql`lower(btrim(${marketplaceReferenceSnapshotRows.productNameRaw})) = lower(${query.productName})` : undefined,
+      );
+      const [summary] = await tx.select({ totalItems: count() }).from(marketplaceReferenceSnapshotRows).where(where);
+      const page = query.page ?? 1;
+      const limit = query.limit ?? 25;
+      const rows = await tx.select().from(marketplaceReferenceSnapshotRows).where(where)
+        .orderBy(sql`(${marketplaceReferenceSnapshotRows.snapshotKey} = ${demoKey}) DESC`, asc(marketplaceReferenceSnapshotRows.sourcePage), asc(marketplaceReferenceSnapshotRows.sourceRowId))
+        .limit(limit).offset((page - 1) * limit);
+      const demoOffers = rows.some((row) => row.snapshotKey === demoKey) ? await this.loadDirectoryOffers(tx) : [];
+      return {
+        snapshotKey: FARMACARE_REFERENCE_SNAPSHOT_KEY,
+        source: 'Farmacare',
+        capturedAt: '2026-12-21T00:00:00+07:00',
+        orderable: false,
+        suppliers,
+        items: rows.map(({ id: _id, snapshotKey, capturedAt: _capturedAt, ...row }) => {
+          if (snapshotKey !== demoKey) return row;
+          const match = demoOffers.find(({ offer, medicine }) => offer.supplierSku === row.sourceRowId
+            && offer.supplierName === row.supplierNameRaw && medicine.name === row.productNameRaw);
+          return { ...row, demo: true, activeOffer: match && {
+            medicineId: match.medicine.id, baseUnit: match.medicine.baseUnit, offer: match.offer,
+          } };
+        }),
+        meta: {
+          page,
+          limit,
+          totalItems: summary?.totalItems ?? 0,
+          totalPages: Math.ceil((summary?.totalItems ?? 0) / limit),
+        },
+      };
+    }, READ_SNAPSHOT);
+  }
+
+  private async loadDirectoryOffers(tx: ImportReader, supplierId?: string): Promise<DirectoryOffer[]> {
+    const asOf = new Date();
+    const versions = await tx.selectDistinctOn([supplierOfferVersions.supplierProductId])
+      .from(supplierOfferVersions)
+      .where(supplierId ? eq(supplierOfferVersions.supplierId, supplierId) : undefined)
+      .orderBy(...latestOfferOrder());
+    const catalog = await this.loadCatalog(tx, [...new Set(versions.map(({ medicineId }) => medicineId))], false);
+    const context = await this.loadOfferContext(tx, versions, catalog);
+    return versions.flatMap((version) => {
+      const medicine = catalog.get(version.medicineId);
+      if (!medicine) return [];
+      return [{
+        medicine,
+        version,
+        offer: describeOffer(version, context, asOf),
+        location: context.suppliers.get(version.supplierId)?.address?.trim() || null,
+      }];
+    });
+  }
+
   listOffers(medicineId: string): Promise<MarketplaceOffersResponseDto> {
     return this.db.transaction(async (tx) => {
       const catalog = await this.loadCatalog(tx, [medicineId], false);
@@ -1245,7 +1335,7 @@ export class MarketplaceService {
     const supplierIds = [...new Set(versions.map((version) => version.supplierId))];
     const products = await tx.select().from(supplierProducts).where(inArray(supplierProducts.id, productIds));
     const currentSuppliers = await tx.select({
-      id: suppliers.id, name: suppliers.name, isActive: suppliers.isActive,
+      id: suppliers.id, name: suppliers.name, isActive: suppliers.isActive, address: suppliers.address,
     }).from(suppliers).where(inArray(suppliers.id, supplierIds));
     return {
       catalog,

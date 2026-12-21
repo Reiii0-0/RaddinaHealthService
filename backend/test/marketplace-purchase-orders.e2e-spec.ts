@@ -5,7 +5,7 @@ import { and, asc, count, eq } from 'drizzle-orm';
 import { API_ROUTES, MARKETPLACE_CSV_HEADERS, type CheckoutSaleRequestDto, type FefoItemPreviewDto, type MarketplacePurchaseReviewRequestDto, type PreviewFefoRequestDto, type PublishMarketplaceOfferImportRequestDto } from '@shared/api-contracts';
 import { AppModule } from '../src/app.module';
 import { db } from '../src/db';
-import { categories, invoiceReceiptAttempts, marketplacePurchaseEmailAttempts, marketplacePurchaseIssueAttempts, medicineBatches, medicineUomConversions, medicines, pbfInvoiceItems, pbfInvoices, purchaseOrderItems, purchaseOrders, saleItems, salesTransactions, stockCards, suppliers } from '../src/db/schema';
+import { categories, invoiceReceiptAttempts, marketplacePurchaseEmailAttempts, marketplacePurchaseIssueAttempts, medicineBatches, medicineUomConversions, medicines, pbfInvoiceItems, pbfInvoices, purchaseOrderItems, purchaseOrders, saleItems, salesTransactions, stockCards, suppliers } from '../src/db/operational.schema';
 import { configureApp } from '../src/main';
 import { MailService } from '../src/modules/mail/mail.service';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
@@ -75,7 +75,7 @@ describe('Marketplace purchase orders and receipts', () => {
     return result.body.accessToken as string;
   }
 
-  async function publishOffer(supplierId: string, offer: OfferInput): Promise<string> {
+  async function publishOffer(supplierId: string, offer: OfferInput, targetMedicineId = medicineId): Promise<string> {
     const csv = [MARKETPLACE_CSV_HEADERS.join(','), [offer.supplierSku, 'Obat uji SP marketplace', 'kotak', 100,
       offer.pricePerPack, 1, offer.availablePacks, offer.observedAt, VALID_UNTIL, 2].join(',')].join('\n');
     const uploaded = await request(app.getHttpServer()).post(API_ROUTES.MARKETPLACE.OFFER_IMPORTS)
@@ -86,7 +86,7 @@ describe('Marketplace purchase orders and receipts', () => {
       .set('Authorization', `Bearer ${ownerToken}`).expect(200);
     const row = preview.body.rows[0] as { id: string; mappingRevision: number | null };
     await request(app.getHttpServer()).put(API_ROUTES.MARKETPLACE.OFFER_IMPORT_ROW_MAPPING(uploaded.body.id, row.id))
-      .set('Authorization', `Bearer ${ownerToken}`).send({ medicineId, catalogUnitName: offer.catalogUnitName ?? 'Kotak', expectedBaseUnit: 'tablet',
+      .set('Authorization', `Bearer ${ownerToken}`).send({ medicineId: targetMedicineId, catalogUnitName: offer.catalogUnitName ?? 'Kotak', expectedBaseUnit: 'tablet',
         expectedMultiplierToBase: 100, expectedMappingRevision: row.mappingRevision }).expect(200);
     const publicationReview = await request(app.getHttpServer())
       .get(API_ROUTES.MARKETPLACE.OFFER_IMPORT_PUBLICATION_REVIEW(uploaded.body.id))
@@ -97,7 +97,7 @@ describe('Marketplace purchase orders and receipts', () => {
     await request(app.getHttpServer()).post(API_ROUTES.MARKETPLACE.PUBLISH_OFFER_IMPORT(uploaded.body.id))
       .set('Authorization', `Bearer ${ownerToken}`).set('Idempotency-Key', `publish-${offer.supplierSku}-${offer.pricePerPack}`)
       .send(body).expect(201);
-    const offers = await request(app.getHttpServer()).get(`${API_ROUTES.MARKETPLACE.OFFERS}?medicineId=${medicineId}`)
+    const offers = await request(app.getHttpServer()).get(`${API_ROUTES.MARKETPLACE.OFFERS}?medicineId=${targetMedicineId}`)
       .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
     const match = (offers.body.offers as Array<{ supplierId: string; offerVersionId: string; pricePerPack: number }>)
       .find((item) => item.supplierId === supplierId && item.pricePerPack === offer.pricePerPack);
@@ -171,6 +171,56 @@ describe('Marketplace purchase orders and receipts', () => {
     expect(mailMock.sendPurchaseOrderEmail).toHaveBeenCalledTimes(2);
     await request(app.getHttpServer()).get(API_ROUTES.MARKETPLACE.PURCHASE_REQUEST_DETAIL(first.body.requestId))
       .set('Authorization', `Bearer ${pharmacistToken}`).expect(200);
+  });
+
+  it('reviews two medicines and groups their lines into one SP per PBF', async () => {
+    const [category] = await db.select({ id: categories.id }).from(categories).limit(1);
+    const [secondMedicine] = await db.insert(medicines).values({
+      sku: 'MVP-MARKETPLACE-MULTI', name: 'Obat Uji Multi Barang', categoryId: category.id,
+      activeIngredient: 'Bahan aktif uji', baseUnit: 'tablet',
+    }).returning({ id: medicines.id });
+    await db.insert(medicineUomConversions).values([
+      { medicineId: secondMedicine.id, unitName: 'tablet', multiplierToBase: 1, sellingPriceRegular: 1, sellingPricePartner: 1 },
+      { medicineId: secondMedicine.id, unitName: 'Kotak', multiplierToBase: 100, sellingPriceRegular: 100, sellingPricePartner: 100 },
+    ]);
+    const offerA1 = await publishOffer(supplierAId, {
+      supplierSku: 'MVP-MULTI-A1', pricePerPack: 20_000, availablePacks: 60, observedAt: OBSERVED_AT,
+    });
+    const offerB1 = await publishOffer(supplierBId, {
+      supplierSku: 'MVP-MULTI-B1', pricePerPack: 21_000, availablePacks: 40, observedAt: OBSERVED_AT,
+    });
+    const offerA2 = await publishOffer(supplierAId, {
+      supplierSku: 'MVP-MULTI-A2', pricePerPack: 25_000, availablePacks: 30, observedAt: OBSERVED_AT,
+    }, secondMedicine.id);
+    const review = await request(app.getHttpServer())
+      .post(API_ROUTES.MARKETPLACE.REVIEW_PURCHASE_REQUEST)
+      .set('Authorization', `Bearer ${pharmacistToken}`)
+      .send({
+        origin: 'MARKETPLACE',
+        requirements: [
+          { medicineId, requestedBaseQty: 200 },
+          { medicineId: secondMedicine.id, requestedBaseQty: 100 },
+        ],
+        selections: [
+          { offerVersionId: offerA1, quantityPacks: 1 },
+          { offerVersionId: offerB1, quantityPacks: 1 },
+          { offerVersionId: offerA2, quantityPacks: 1 },
+        ],
+      }).expect(200);
+    expect(review.body.subtotal).toBe(66_000);
+    expect(review.body.drafts).toHaveLength(2);
+    expect(review.body.drafts.find((group: { supplierId: string }) => group.supplierId === supplierAId).items).toHaveLength(2);
+
+    const issued = await request(app.getHttpServer())
+      .post(API_ROUTES.MARKETPLACE.ISSUE_PURCHASE_REQUEST)
+      .set('Authorization', `Bearer ${pharmacistToken}`)
+      .set('Idempotency-Key', 'marketplace-multi-medicine-issue')
+      .send({ reviewToken: review.body.reviewToken }).expect(201);
+    expect(issued.body.requirements).toHaveLength(2);
+    expect(issued.body.groups).toHaveLength(2);
+    expect(issued.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierAId).items).toHaveLength(2);
+    expect(issued.body.groups.find((group: { supplierId: string }) => group.supplierId === supplierBId).items).toHaveLength(1);
+    expect(mailMock.sendPurchaseOrderEmail).toHaveBeenCalledTimes(2);
   });
 
   it('receives 45 then 15 packs from SP A, keeps SP B waiting, and replays without duplicate stock', async () => {

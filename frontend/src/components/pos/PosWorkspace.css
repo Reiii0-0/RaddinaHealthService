@@ -1,0 +1,636 @@
+.rhs-pos {
+  container-type: inline-size;
+}
+
+.rhs-pos-heading {
+  margin-block-end: 1.25rem;
+  padding-inline-end: var(--rhs-heading-utility-space, 0px);
+}
+
+.rhs-pos-grid {
+  display: grid;
+  align-items: start;
+  gap: 1.5rem;
+}
+
+.rhs-pos-cart {
+  container-type: inline-size;
+}
+
+.rhs-pos-cart-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    'medicine remove'
+    'unit quantity'
+    'price price';
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.rhs-pos-cart-legend {
+  display: none;
+}
+
+.rhs-pos-cart-medicine { grid-area: medicine; }
+.rhs-pos-cart-uom { grid-area: unit; }
+.rhs-pos-cart-quantity { grid-area: quantity; }
+.rhs-pos-cart-price { grid-area: price; }
+.rhs-pos-cart-remove { grid-area: remove; justify-self: end; }
+
+.rhs-pos-cart-medicine {
+  grid-column: 1 / -1;
+  padding-inline-end: 3.25rem;
+}
+
+.rhs-pos-cart-remove {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+.rhs-pos-quantity-input {
+  appearance: textfield;
+}
+
+.rhs-pos-quantity-input::-webkit-inner-spin-button,
+.rhs-pos-quantity-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.rhs-pos-summary {
+  display: grid;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 1.25rem;
+  border-radius: var(--radius-panel);
+  background-color: var(--rhs-panel, var(--color-nav));
+  color: var(--color-nav-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.rhs-pos-summary :focus-visible {
+  outline-color: var(--rhs-focus-dark, var(--color-nav-active));
+}
+
+.rhs-pos-summary-heading {
+  grid-column: 1 / -1;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.rhs-pos-total {
+  min-inline-size: 0;
+}
+
+.rhs-pos-total-amount {
+  margin-block-start: 0.125rem;
+  font-size: 1.875rem;
+  font-weight: 650;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.rhs-pos-pay {
+  display: flex;
+  min-block-size: 3rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  padding: 0.5rem 0.875rem;
+  background-color: var(--color-surface);
+  color: var(--color-nav);
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.rhs-pos-pay:not(:disabled):hover {
+  background-color: var(--color-nav-active);
+}
+
+.rhs-pos-pay:disabled {
+  border-color: var(--color-nav-active);
+  background: transparent;
+  color: var(--color-nav-active);
+  opacity: 1;
+}
+
+.rhs-pos-pay-status,
+.rhs-pos-summary-details {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.rhs-pos-summary-details {
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid rgb(255 255 255 / 0.28);
+}
+
+.rhs-pos-details-toggle {
+  display: none;
+}
+
+.rhs-pos-search-results {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.rhs-sale-thermal-only {
+  display: none;
+}
+
+.rhs-sale-invoice {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 60rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.rhs-sale-invoice-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding-block-end: 1rem;
+  border-block-end: 3px double var(--color-ink-soft);
+}
+
+.rhs-sale-invoice-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 1rem;
+}
+
+.rhs-sale-invoice-logo {
+  width: 7rem;
+  height: auto;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+
+.rhs-sale-invoice-brand h3 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.rhs-sale-invoice-brand p,
+.rhs-sale-invoice-heading p {
+  margin-block-start: 0.25rem;
+  color: var(--color-ink-soft);
+}
+
+.rhs-sale-invoice-heading {
+  min-width: 0;
+  text-align: right;
+}
+
+.rhs-sale-invoice-heading h2 {
+  margin: 0;
+  font-size: 1.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.1;
+  text-transform: uppercase;
+}
+
+.rhs-sale-invoice-number {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhs-sale-invoice-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 2rem;
+  padding-block: 1rem 1.25rem;
+}
+
+.rhs-sale-invoice-meta dl {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.rhs-sale-invoice-meta dl > div {
+  display: grid;
+  grid-template-columns: minmax(7.5rem, 0.8fr) minmax(0, 1.2fr);
+  gap: 0.75rem;
+}
+
+.rhs-sale-invoice-meta dt {
+  color: var(--color-ink-soft);
+  font-weight: 600;
+}
+
+.rhs-sale-invoice-meta dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhs-sale-invoice-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.rhs-sale-invoice-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.rhs-sale-invoice-table th,
+.rhs-sale-invoice-table td {
+  padding: 0.625rem 0.5rem;
+  border: 1px solid var(--color-line-input);
+  vertical-align: top;
+}
+
+.rhs-sale-invoice-table th {
+  background: var(--color-sunken);
+  color: var(--color-ink);
+  font-weight: 650;
+  text-align: left;
+}
+
+.rhs-sale-invoice-table th:first-child,
+.rhs-sale-invoice-table td:first-child {
+  width: 2.5rem;
+  text-align: center;
+}
+
+.rhs-sale-invoice-table th:nth-child(2) { min-width: 12rem; }
+.rhs-sale-invoice-table th:nth-child(5) { min-width: 12rem; }
+
+.rhs-sale-invoice-number-cell {
+  text-align: right !important;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhs-sale-invoice-sku {
+  display: block;
+  margin-block-start: 0.2rem;
+  color: var(--color-ink-soft);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.rhs-sale-invoice-batches {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rhs-sale-invoice-batches li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 0.1rem 0.5rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhs-sale-invoice-batches li strong {
+  grid-column: 1 / -1;
+}
+
+.rhs-sale-invoice-totals {
+  display: flex;
+  justify-content: flex-end;
+  padding-block-start: 1rem;
+}
+
+.rhs-sale-invoice-totals dl {
+  width: min(100%, 22rem);
+  margin: 0;
+}
+
+.rhs-sale-invoice-totals dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0.25rem;
+}
+
+.rhs-sale-invoice-totals dd {
+  margin: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhs-sale-invoice-grand-total {
+  border-block-start: 1px solid var(--color-ink-soft);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.rhs-sale-invoice-footer {
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--color-line);
+}
+
+.rhs-sale-invoice-footer > p {
+  margin: 0;
+  text-align: center;
+}
+
+.rhs-sale-invoice-signatures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2rem;
+  margin-block-start: 1.5rem;
+  text-align: center;
+}
+
+.rhs-sale-invoice-signatures > div {
+  display: flex;
+  min-height: 6rem;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.rhs-sale-invoice-signature-line {
+  width: min(100%, 16rem);
+  height: 3.5rem;
+  margin-block-start: auto;
+  border-block-end: 1px solid var(--color-ink-soft);
+}
+
+@media (max-width: 680px) {
+  .rhs-sale-invoice-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .rhs-sale-invoice-heading {
+    text-align: left;
+  }
+
+  .rhs-sale-invoice-heading h2 {
+    font-size: 1.4rem;
+  }
+
+  .rhs-sale-invoice-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (min-width: 36rem) {
+  .rhs-pos-cart-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(7.5rem, .55fr) minmax(6.5rem, .45fr) minmax(7.5rem, .45fr) 2.75rem;
+    grid-template-areas: 'medicine unit quantity price remove';
+  }
+
+  .rhs-pos-cart-legend {
+    display: grid;
+  }
+
+  .rhs-pos-cart-medicine {
+    grid-area: medicine;
+    padding-inline-end: 0;
+  }
+
+  .rhs-pos-cart-remove {
+    grid-area: remove;
+  }
+
+  .rhs-pos-cart-field {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container (min-width: 55.25rem) {
+  .rhs-pos-grid {
+    grid-template-columns: minmax(0, 1fr) min(clamp(300px, 26vw, 380px), calc(100% - 584px));
+  }
+
+  .rhs-pos-summary {
+    position: sticky;
+    inset-block-start: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    max-block-size: calc(100vh - 3rem);
+    overflow-y: auto;
+  }
+
+  .rhs-pos-summary-details {
+    order: 1;
+  }
+
+  .rhs-pos-total {
+    order: 2;
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid rgb(255 255 255 / 0.28);
+  }
+
+  .rhs-pos-total-amount {
+    font-size: 2.25rem;
+  }
+
+  .rhs-pos-pay { order: 3; }
+  .rhs-pos-pay-status { order: 4; }
+}
+
+@media (max-width: 47.99rem) {
+  .rhs-pos {
+    padding-block-end: calc(11rem + env(safe-area-inset-bottom));
+  }
+
+  .rhs-pos-summary {
+    position: fixed;
+    z-index: 20;
+    inset: auto 0 0;
+    max-block-size: 36dvh;
+    gap: 0.25rem 0.75rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem 1rem max(0.5rem, env(safe-area-inset-bottom));
+    border-radius: 0;
+  }
+
+  .rhs-pos-summary-heading {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .rhs-pos-details-toggle {
+    display: inline-flex;
+    min-block-size: 2.75rem;
+    grid-column: 1 / -1;
+    align-items: center;
+    justify-self: start;
+    gap: 0.375rem;
+    padding-inline-end: 0.5rem;
+    border-radius: var(--radius-control);
+    font-weight: 600;
+  }
+
+  .rhs-pos-summary-details[data-expanded='false'] {
+    display: none;
+  }
+}
+
+@media screen and (max-height: 38rem) {
+  .rhs-pos-checkout-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .rhs-pos-checkout-dialog[open] > header,
+  .rhs-pos-checkout-dialog[open] > footer {
+    flex: 0 0 auto;
+  }
+
+  .rhs-pos-checkout-dialog[open] > .rhs-pos-checkout-body,
+  .rhs-pos-checkout-dialog[open] > .rhs-pos-receipt-content {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    max-block-size: none;
+    overscroll-behavior: contain;
+  }
+}
+
+@media print {
+  html[data-rhs-sale-print='invoice'] .rhs-sale-invoice {
+    page: rhs-sale-invoice;
+    display: block;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: 10pt;
+  }
+
+  html[data-rhs-sale-print='invoice'] .rhs-sale-thermal-only,
+  html[data-rhs-sale-print='thermal'] .rhs-sale-invoice {
+    display: none !important;
+  }
+
+  html[data-rhs-sale-print='thermal'] .rhs-sale-thermal-only {
+    display: block;
+  }
+
+  html[data-rhs-sale-print='invoice'] .rhs-sale-invoice-table-wrap {
+    max-width: none;
+    overflow: visible;
+  }
+
+  html[data-rhs-sale-print='invoice'] .rhs-sale-invoice-table {
+    min-width: 0;
+    font-size: 9pt;
+  }
+
+  html[data-rhs-sale-print='invoice'] .rhs-sale-invoice-table thead {
+    display: table-header-group;
+  }
+
+  html[data-rhs-sale-print='invoice'] .rhs-sale-invoice-table tr,
+  html[data-rhs-sale-print='invoice'] .rhs-sale-invoice-footer {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  html[data-rhs-sale-print='invoice'] dialog:has(#printable-sale-invoice) {
+    page: rhs-sale-invoice;
+    position: absolute;
+    inset: 0 auto auto 0;
+    display: block;
+    inline-size: 273mm;
+    max-inline-size: none;
+    block-size: auto;
+    max-block-size: none;
+    margin: 0;
+    overflow: visible;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html[data-rhs-sale-print='invoice'] dialog:has(#printable-sale-invoice)::backdrop {
+    display: none;
+  }
+
+  html[data-rhs-sale-print='invoice'] dialog:has(#printable-sale-invoice) > :not(:has(#printable-sale-invoice)),
+  html[data-rhs-sale-print='invoice'] dialog:has(#printable-sale-invoice) .rhs-pos-receipt-content > :not(#printable-sale-invoice) {
+    display: none;
+  }
+
+  html[data-rhs-sale-print='invoice'] dialog:has(#printable-sale-invoice) .rhs-pos-receipt-content {
+    max-block-size: none;
+    overflow: visible;
+    padding: 0;
+    background: transparent;
+  }
+
+  html[data-rhs-sale-print='thermal'] dialog:has(#printable-thermal-receipt) {
+    position: absolute;
+    inset: 0 auto auto 0;
+    display: block;
+    inline-size: 76mm;
+    max-inline-size: none;
+    block-size: auto;
+    max-block-size: none;
+    margin: 0;
+    overflow: visible;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html[data-rhs-sale-print='thermal'] dialog:has(#printable-thermal-receipt)::backdrop {
+    display: none;
+  }
+
+  html[data-rhs-sale-print='thermal'] dialog:has(#printable-thermal-receipt) #printable-thermal-receipt {
+    position: static;
+  }
+
+  html[data-rhs-sale-print='thermal'] dialog:has(#printable-thermal-receipt) > :not(:has(#printable-thermal-receipt)),
+  html[data-rhs-sale-print='thermal'] dialog:has(#printable-thermal-receipt) .rhs-pos-receipt-content > :not(#printable-thermal-receipt) {
+    display: none;
+  }
+
+  html[data-rhs-sale-print='thermal'] dialog:has(#printable-thermal-receipt) .rhs-pos-receipt-content {
+    max-block-size: none;
+    overflow: visible;
+    padding: 0;
+    background: transparent;
+  }
+
+  @page rhs-sale-invoice {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+}

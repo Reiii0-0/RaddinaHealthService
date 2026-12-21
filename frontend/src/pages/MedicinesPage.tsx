@@ -1,3 +1,4 @@
+import { MedicinePhoto } from '@/components/inventory/MedicinePhoto';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   History,
@@ -13,7 +14,7 @@ import type {
   CreateMedicineRequestDto,
   MedicineSummaryDto,
 } from '@shared/api-contracts';
-import { categoriesApi, medicinesApi, type CategoryDto } from '@/lib/api-client';
+import { ApiError, categoriesApi, medicinesApi, type CategoryDto } from '@/lib/api-client';
 import {
   formatDateId,
   formatNumberId,
@@ -118,11 +119,12 @@ export const MedicinesPage: React.FC = () => {
       setMeta(res.meta);
     } catch (err: unknown) {
       if (current === requestId.current) {
-        setLoadError(
-          err instanceof Error
+        const message = err instanceof ApiError && err.statusCode >= 500
+          ? `Katalog obat gagal dimuat (HTTP ${err.statusCode}). Penyebab rinci belum tersedia. Segarkan daftar; hubungi administrator jika tetap gagal.`
+          : err instanceof Error
             ? err.message
-            : 'Katalog gagal dimuat. Periksa koneksi lalu segarkan data.',
-        );
+            : 'Katalog gagal dimuat. Periksa koneksi lalu segarkan data.';
+        setLoadError(message);
       }
     } finally {
       if (current === requestId.current) setIsLoading(false);
@@ -152,15 +154,18 @@ export const MedicinesPage: React.FC = () => {
     if (isDeleting) return;
     setIsDeleting(true);
     try {
-      await medicinesApi.remove(med.id);
-      toast.success(`Obat ${med.name} telah dinonaktifkan dari katalog.`);
+      const result = await medicinesApi.remove(med.id);
+      const outcome = result?.mode === 'HARD_DELETE'
+        ? 'dihapus'
+        : result?.mode === 'SOFT_DEACTIVATE' ? 'dinonaktifkan' : 'dikeluarkan';
+      toast.success(`Obat ${med.name} telah ${outcome} dari katalog.`);
       setMedicineToDelete(null);
       loadMedicines();
     } catch (err: unknown) {
       toast.error(
         err instanceof Error
           ? err.message
-          : 'Obat gagal dinonaktifkan. Periksa koneksi lalu coba lagi.',
+          : 'Obat gagal dikeluarkan dari katalog. Periksa koneksi lalu coba lagi.',
       );
     } finally {
       setIsDeleting(false);
@@ -181,7 +186,7 @@ export const MedicinesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+      <div className="rhs-page-heading">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Obat</h1>
           <p className="mt-1 text-sm text-ink-soft">
@@ -205,8 +210,8 @@ export const MedicinesPage: React.FC = () => {
       </div>
 
       {/* Filter Ringkas */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-[220px] flex-1">
+      <div className="rhs-filter-bar">
+        <div className="relative min-w-0 flex-[1_1_17rem]">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           <input
             type="text"
@@ -341,7 +346,7 @@ export const MedicinesPage: React.FC = () => {
                 <article key={med.id} className="space-y-3 p-4">
                   <div className="flex items-start gap-3">
                     {med.imagePath && (
-                      <img
+                      <MedicinePhoto
                         src={med.imagePath}
                         alt=""
                         className="h-10 w-10 shrink-0 rounded-control border border-line object-cover"
@@ -357,14 +362,6 @@ export const MedicinesPage: React.FC = () => {
 
                   <dl className="grid grid-cols-2 gap-3 text-xs">
                     <div>
-                      <dt className="text-ink-muted">Harga dasar</dt>
-                      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-ink">
-                        {basePrice !== null ? formatRupiah(basePrice) : 'Belum diatur'}
-                      </dd>
-                      <dd className="text-ink-muted">per {med.baseUnit}</dd>
-                    </div>
-
-                    <div>
                       <dt className="text-ink-muted">Stok layak jual</dt>
                       <dd
                         className={`mt-0.5 text-sm font-semibold tabular-nums ${
@@ -374,24 +371,30 @@ export const MedicinesPage: React.FC = () => {
                         {formatNumberId(med.totalActiveStockBaseUnit)} {med.baseUnit}
                       </dd>
                       <dd className="tabular-nums text-ink-muted">
-                        Min {formatNumberId(med.minStockBaseUnit)}
+                        {isLowStock ? 'Stok rendah · ' : ''}Min {formatNumberId(med.minStockBaseUnit)}
                       </dd>
+                    </div>
+                    <div>
+                      <dt className="text-ink-muted">ED terdekat</dt>
+                      <dd className="mt-0.5 font-semibold tabular-nums text-ink">
+                        {med.earliestExpiryDate ? formatDateId(med.earliestExpiryDate) : 'Belum ada batch'}
+                      </dd>
+                      {daysUntilExpiry !== undefined && (
+                        <dd className="mt-1"><StatusBadge kind="batch" daysUntilExpiry={daysUntilExpiry} compact /></dd>
+                      )}
+                    </div>
+                    <div>
+                      <dt className="text-ink-muted">Harga dasar</dt>
+                      <dd className="mt-0.5 font-semibold tabular-nums text-ink">
+                        {basePrice !== null ? formatRupiah(basePrice) : 'Belum diatur'}
+                      </dd>
+                      <dd className="text-ink-muted">per {med.baseUnit}</dd>
                     </div>
                   </dl>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {daysUntilExpiry !== undefined ? (
-                      <StatusBadge kind="batch" daysUntilExpiry={daysUntilExpiry} compact />
-                    ) : (
-                      <span className="text-xs text-ink-muted">Belum ada batch</span>
-                    )}
-                    {med.earliestExpiryDate && (
-                      <span className="tabular-nums text-xs text-ink-muted">
-                        ED {formatDateId(med.earliestExpiryDate)}
-                      </span>
-                    )}
                     <StatusBadge kind="drug" status={med.classification} compact />
-                    <StatusBadge kind="pareto" status={med.paretoClass} label={`Pareto ${med.paretoClass}`} compact />
+                    <span className="text-xs text-ink-soft">Pareto {med.paretoClass}</span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -406,26 +409,28 @@ export const MedicinesPage: React.FC = () => {
 
                     {isManager && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingMedicine(med);
-                            setIsFormModalOpen(true);
-                          }}
-                          className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
-                        >
-                          <Pencil className="h-3.5 w-3.5 text-action" />
-                          <span>Edit</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setMedicineToDelete(med)}
-                          className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-danger bg-danger-soft px-3 py-1.5 text-xs font-semibold text-danger-ink hover:opacity-90"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Nonaktifkan</span>
-                        </button>
+                        <details className="medicine-row-actions">
+                          <summary aria-label={`Aksi lain untuk ${med.name}`} className="flex min-h-10 cursor-pointer items-center rounded-control px-2 text-xs font-semibold text-action hover:bg-hover">Aksi lain</summary>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMedicine(med);
+                              setIsFormModalOpen(true);
+                            }}
+                            className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-line-input bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-hover"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-action" />
+                            <span>Edit obat</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMedicineToDelete(med)}
+                            className="flex min-h-10 items-center gap-1.5 rounded-control px-2 text-xs font-semibold text-danger-ink hover:bg-danger-soft"
+                          >
+                            <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                            Keluarkan dari katalog
+                          </button>
+                        </details>
                       </>
                     )}
                   </div>
@@ -447,14 +452,14 @@ export const MedicinesPage: React.FC = () => {
 
       {/* Tampilan Desktop (md+): Tabel Semantik */}
       <div className="hidden overflow-hidden rounded-panel border border-line bg-surface md:block">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[960px] text-left text-sm">
+        <div className="rhs-table-scroll" role="region" aria-label="Tabel katalog obat" tabIndex={0}>
+          <table className="rhs-data-table w-full min-w-[960px] text-left">
             <thead className="sticky top-0 z-10 border-b border-line bg-sunken text-ink-soft">
               <tr className="h-10 text-xs font-semibold">
                 <th scope="col" className="px-4 py-2">Obat</th>
-                <th scope="col" className="px-3 py-2 text-right">Harga dasar</th>
                 <th scope="col" className="px-3 py-2 text-right">Stok layak jual</th>
                 <th scope="col" className="px-3 py-2">ED terdekat</th>
+                <th scope="col" className="px-3 py-2 text-right">Harga dasar</th>
                 <th scope="col" className="px-3 py-2">Golongan &amp; Pareto</th>
                 <th scope="col" className="px-4 py-2 text-right">Aksi</th>
               </tr>
@@ -514,7 +519,7 @@ export const MedicinesPage: React.FC = () => {
                       <td className="max-w-[340px] px-4 py-3">
                         <div className="flex items-center gap-3">
                           {med.imagePath && (
-                            <img
+                            <MedicinePhoto
                               src={med.imagePath}
                               alt=""
                               className="h-10 w-10 shrink-0 rounded-control border border-line object-cover"
@@ -533,15 +538,6 @@ export const MedicinesPage: React.FC = () => {
                       </td>
 
                       <td className="px-3 py-3 text-right">
-                        <div className="whitespace-nowrap font-semibold tabular-nums text-ink">
-                          {basePrice !== null ? formatRupiah(basePrice) : 'Belum diatur'}
-                        </div>
-                        <div className="mt-0.5 text-xs text-ink-muted">
-                          per {med.baseUnit} ({med.uomConversions.length} kemasan)
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-3 text-right">
                         <div
                           className={`whitespace-nowrap text-sm font-semibold tabular-nums ${
                             isLowStock ? 'text-danger-ink' : 'text-ink'
@@ -550,7 +546,7 @@ export const MedicinesPage: React.FC = () => {
                           {formatNumberId(med.totalActiveStockBaseUnit)} {med.baseUnit}
                         </div>
                         <div className="mt-0.5 tabular-nums text-xs text-ink-muted">
-                          Min {formatNumberId(med.minStockBaseUnit)}
+                          {isLowStock ? 'Stok rendah · ' : ''}Min {formatNumberId(med.minStockBaseUnit)}
                         </div>
                       </td>
 
@@ -569,15 +565,19 @@ export const MedicinesPage: React.FC = () => {
                         )}
                       </td>
 
+                      <td className="px-3 py-3 text-right">
+                        <div className="whitespace-nowrap font-semibold tabular-nums text-ink">
+                          {basePrice !== null ? formatRupiah(basePrice) : 'Belum diatur'}
+                        </div>
+                        <div className="mt-0.5 text-xs text-ink-muted">
+                          per {med.baseUnit} ({med.uomConversions.length} kemasan)
+                        </div>
+                      </td>
+
                       <td className="px-3 py-3">
                         <div className="flex flex-col items-start gap-1">
                           <StatusBadge kind="drug" status={med.classification} compact />
-                          <StatusBadge
-                            kind="pareto"
-                            status={med.paretoClass}
-                            label={`Pareto ${med.paretoClass}`}
-                            compact
-                          />
+                          <span className="text-xs text-ink-soft">Pareto {med.paretoClass}</span>
                         </div>
                       </td>
 
@@ -594,26 +594,28 @@ export const MedicinesPage: React.FC = () => {
 
                           {isManager && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingMedicine(med);
-                                  setIsFormModalOpen(true);
-                                }}
-                                className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
-                              >
-                                <Pencil className="h-3.5 w-3.5 text-action" />
-                                <span>Edit</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => setMedicineToDelete(med)}
-                                className="inline-flex min-h-9 items-center gap-1 rounded-control border border-danger bg-danger-soft px-2.5 py-1 text-xs font-semibold text-danger-ink hover:opacity-90"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                <span>Nonaktifkan</span>
-                              </button>
+                              <details className="medicine-row-actions">
+                                <summary aria-label={`Aksi lain untuk ${med.name}`} className="flex min-h-10 cursor-pointer items-center rounded-control px-2 text-xs font-semibold text-action hover:bg-hover">Aksi lain</summary>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMedicine(med);
+                                    setIsFormModalOpen(true);
+                                  }}
+                                  className="inline-flex min-h-9 items-center gap-1 rounded-control border border-line-input bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-hover"
+                                >
+                                  <Pencil className="h-3.5 w-3.5 text-action" />
+                                  <span>Edit obat</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setMedicineToDelete(med)}
+                                  className="flex min-h-10 items-center gap-1.5 rounded-control px-2 text-xs font-semibold text-danger-ink hover:bg-danger-soft"
+                                >
+                                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                                  Keluarkan dari katalog
+                                </button>
+                              </details>
                             </>
                           )}
                         </div>
@@ -688,15 +690,15 @@ export const MedicinesPage: React.FC = () => {
         isPending={isDeleting}
         title={
           medicineToDelete
-            ? `Nonaktifkan ${medicineToDelete.name}?`
-            : 'Nonaktifkan obat'
+            ? `Keluarkan ${medicineToDelete.name} dari katalog?`
+            : 'Keluarkan obat dari katalog'
         }
         description={
           medicineToDelete
-            ? `Obat ${medicineToDelete.name} (${medicineToDelete.sku}) akan dinonaktifkan dari katalog penjualan. Jika obat sudah memiliki riwayat transaksi, catatan mutasi stok tetap tersimpan aman.`
-            : 'Obat akan dinonaktifkan dari katalog penjualan.'
+            ? `Obat ${medicineToDelete.name} (${medicineToDelete.sku}) akan dinonaktifkan bila memiliki riwayat terkait. Jika belum pernah dirujuk, data obat akan dihapus.`
+            : 'Obat dengan riwayat terkait akan dinonaktifkan. Obat tanpa riwayat akan dihapus.'
         }
-        confirmLabel="Nonaktifkan obat"
+        confirmLabel="Keluarkan dari katalog"
         cancelLabel="Batal"
         variant="danger"
         onConfirm={() => {

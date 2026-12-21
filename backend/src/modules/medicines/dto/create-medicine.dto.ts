@@ -11,6 +11,7 @@ import {
   IsUUID,
   Max,
   MaxLength,
+  Matches,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -97,6 +98,10 @@ export class UomConversionItemDto implements UomConversionInputDto {
 }
 
 export class CreateMedicineDto implements CreateMedicineRequestDto {
+  @IsOptional()
+  @Matches(/^93\d{6}$/, { message: 'Pilih kode produk aktual dari hasil pencarian KFA.' })
+  kfaCode?: string | null;
+
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString({
     message:

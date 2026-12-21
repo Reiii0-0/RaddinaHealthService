@@ -7,7 +7,8 @@ import { AppModule } from '../src/app.module';
 import { configureApp, configuredCorsOrigins } from '../src/main';
 import { seedDatabase } from '../src/db/seed';
 import { db } from '../src/db';
-import { medicineBatches, medicines, pbfInvoices, salesTransactions, stockCards, purchaseOrders } from '../src/db/schema';
+import { medicineBatches, medicines, salesTransactions, stockCards, purchaseOrders } from '../src/db/schema';
+import { pbfInvoices } from '../src/db/marketplace.schema';
 import { MailService } from '../src/modules/mail/mail.service';
 import { assertTestDatabase, closeDatabasePool, resetAndSeedDatabase } from './helpers/test-db.helper';
 
@@ -297,7 +298,7 @@ describe('Regresi integritas transaksi dan pemulihan RHS', () => {
     });
   });
 
-  it('endpoint auth config mengembalikan AuthConfigDto sah dan mode owner_managed menolak registrasi publik 403', async () => {
+  it('mode owner_managed menutup autofill demo, menolak daftar staf tanpa undangan, dan menerima pemilik', async () => {
     const openConfig = await request(app.getHttpServer())
       .get('/api/v1/auth/config')
       .expect(200);
@@ -319,7 +320,7 @@ describe('Regresi integritas transaksi dan pemulihan RHS', () => {
 
       expect(managedConfig.body).toMatchObject({
         registrationMode: 'owner_managed',
-        publicRegistrationEnabled: false,
+        publicRegistrationEnabled: true,
         isDemoMode: false,
         businessTimezone: 'Asia/Jakarta',
       });
@@ -332,7 +333,27 @@ describe('Regresi integritas transaksi dan pemulihan RHS', () => {
           password: 'BlockedUser123!',
           fullName: 'Pendaftar Ditolak',
         })
-        .expect(403);
+        .expect(400)
+        .expect((response) => {
+          expect(response.body.message).toMatch(/hanya dapat dibuat melalui undangan/);
+        });
+
+      const owner = await request(app.getHttpServer())
+        .post('/api/v1/auth/register')
+        .send({
+          email: 'owner-managed-integrity@example.invalid',
+          password: 'OwnerManagedTest123!',
+          fullName: 'Pemilik Uji Registrasi',
+          pharmacyName: 'Apotek Uji Registrasi',
+        })
+        .expect(201);
+      expect(owner.body.user.role).toBe('OWNER');
+      const outlets = await request(app.getHttpServer())
+        .get('/api/v1/outlets')
+        .set('Authorization', `Bearer ${owner.body.accessToken}`)
+        .expect(200);
+      expect(outlets.body).toMatchObject({ mode: 'owner', outlets: [{ name: 'Apotek Uji Registrasi' }] });
+
     } finally {
       if (previousMode === undefined) {
         delete process.env.PUBLIC_REGISTRATION_MODE;

@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { RegisterRequestDto } from '@shared/api-contracts';
 
 export class RegisterDto implements RegisterRequestDto {
@@ -42,4 +42,10 @@ export class RegisterDto implements RegisterRequestDto {
       'Pendaftaran akun gagal karena nama lengkap melebihi batas maksimum 255 karakter. Silakan ringkas penulisan nama lengkap Anda.',
   })
   fullName!: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/, { message: 'Isi nama apotek pertama.' })
+  @MaxLength(120)
+  pharmacyName?: string;
 }

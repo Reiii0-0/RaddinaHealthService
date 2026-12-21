@@ -29,6 +29,8 @@ export function PosSearchCommand({
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const listId = useId();
+  const labelId = useId();
+  const pickerRef = useRef<HTMLDivElement>(null);
   const [loadError, setLoadError] = useState('');
   const [retry, setRetry] = useState(0);
 
@@ -108,6 +110,22 @@ export function PosSearchCommand({
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [activeInputRef]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !pickerRef.current?.contains(event.target)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    return () => document.removeEventListener('pointerdown', dismissOutside);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !results[selectedIndex]) return;
+    document.getElementById(`${listId}-${selectedIndex}`)?.scrollIntoView({ block: 'nearest' });
+  }, [isOpen, listId, selectedIndex, results]);
+
   const handleSelect = (medicine: MedicineSummaryDto) => {
     if (isWorstCase) { toast.info('Pratinjau data ekstrem tidak dapat ditambahkan ke transaksi.'); return; }
     posAudio.playItemAdd();
@@ -117,6 +135,7 @@ export function PosSearchCommand({
       addItem(medicine);
     }
     setQuery('');
+    setIsOpen(false);
     // Tetap fokus di input untuk obat berikutnya
     activeInputRef.current?.focus();
   };
@@ -124,6 +143,7 @@ export function PosSearchCommand({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      setIsOpen(true);
       if (results.length > 0) {
         setSelectedIndex((prev) => (prev + 1) % results.length);
       }
@@ -132,11 +152,14 @@ export function PosSearchCommand({
 
     if (e.key === 'ArrowUp') {
       e.preventDefault();
+      setIsOpen(true);
       if (results.length > 0) {
         setSelectedIndex((prev) => (prev - 1 + results.length) % results.length);
       }
       return;
     }
+
+    if (!isOpen) return;
 
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -155,8 +178,15 @@ export function PosSearchCommand({
   };
 
   return (
-    <div className={`relative w-full ${className}`}>
-      {/* Kolom Pencarian Input (Tinggi 48px/56px) */}
+    <div
+      className={`relative w-full ${className}`}
+      ref={pickerRef}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next && !event.currentTarget.contains(next)) setIsOpen(false);
+      }}
+    >
+      <label htmlFor={labelId} className="mb-2 block text-sm font-semibold text-ink">Cari obat</label>
       <div className="relative flex items-center">
         <div className="pointer-events-none absolute left-3.5 flex items-center text-ink-muted">
           <Search className="h-5 w-5" strokeWidth={1.75} />
@@ -165,9 +195,9 @@ export function PosSearchCommand({
         <input
           ref={activeInputRef}
           role="combobox"
-          aria-label="Cari obat, zat aktif, atau SKU"
+          id={labelId}
           aria-expanded={isOpen}
-          aria-controls={listId}
+          aria-controls={isOpen && results.length > 0 ? listId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={isOpen && results[selectedIndex] ? `${listId}-${selectedIndex}` : undefined}
           type="text"
@@ -182,7 +212,7 @@ export function PosSearchCommand({
           onFocus={() => setIsOpen(true)}
           onKeyDown={handleKeyDown}
           placeholder="Cari obat, zat aktif, atau SKU"
-          className="h-12 w-full rounded-control border border-line-input bg-surface py-2.5 pr-11 pl-11 md:pr-24 text-sm text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
+          className="h-14 w-full rounded-control border border-line-input bg-surface py-2.5 pr-20 pl-11 text-base text-ink placeholder:text-ink-muted focus:border-action focus:ring-2 focus:ring-mint focus:outline-none"
         />
 
         <div className="absolute right-3 flex items-center gap-1.5">
@@ -195,10 +225,10 @@ export function PosSearchCommand({
               type="button"
               onClick={() => {
                 setQuery('');
-                setIsOpen(false);
                 activeInputRef.current?.focus();
+                setIsOpen(false);
               }}
-              className="pos-instant rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+              className="pos-instant flex h-9 w-9 items-center justify-center rounded-control text-ink-muted hover:bg-hover hover:text-ink"
               title="Bersihkan"
               aria-label="Bersihkan pencarian"
             >
@@ -206,25 +236,13 @@ export function PosSearchCommand({
             </button>
           )}
 
-          <kbd
-            className="pos-shortcuts tabular-nums hidden h-6 items-center rounded border border-line bg-sunken px-2 text-xs font-semibold text-ink-soft md:flex"
-            title="Pintasan F1"
-          >
-            F1
-          </kbd>
         </div>
       </div>
 
       {/* Palet Hasil Pencarian Instan (0ms latency, tanpa animasi) */}
       {isOpen && (
         <>
-          <div
-            className="fixed inset-0 z-20"
-            onClick={() => setIsOpen(false)}
-            aria-hidden="true"
-          />
-
-          <div className="absolute top-full right-0 left-0 z-30 mt-1 max-h-96 overflow-y-auto rounded-sheet border border-line-input bg-surface shadow-float">
+          <div className="rhs-pos-search-results absolute top-full right-0 left-0 z-30 mt-1 max-h-[min(50dvh,24rem)] overflow-y-auto rounded-panel bg-surface shadow-float">
             {isLoading ? <p role="status" className="p-6 text-sm text-ink-muted">Mencari obat...</p> : loadError ? <div role="alert" className="p-5 text-sm text-danger-ink"><p>Pencarian gagal. {loadError} Coba muat hasil lagi.</p><button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-2 font-semibold underline">Muat hasil lagi</button></div> : results.length === 0 ? (
               <div className="p-6 text-center">
                 <p className="text-sm font-semibold text-ink">
@@ -253,6 +271,7 @@ export function PosSearchCommand({
                       role="option"
                       aria-selected={isHighlighted}
                       onMouseEnter={() => setSelectedIndex(idx)}
+                      onMouseDown={(event) => event.preventDefault()}
                       onClick={() => handleSelect(med)}
                       className={`pos-instant flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
                         isHighlighted
@@ -262,7 +281,7 @@ export function PosSearchCommand({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-ink">
+                          <span className="min-w-0 text-sm font-semibold text-ink [overflow-wrap:anywhere]">
                             {med.name}
                           </span>
                           <StatusBadge
@@ -273,15 +292,14 @@ export function PosSearchCommand({
                         </div>
 
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-                          <span className="font-mono tabular-nums">SKU: {med.sku}</span>
-                          <span>•</span>
-                          <span className="truncate max-w-[280px]">
+                          <span className="font-mono tabular-nums [overflow-wrap:anywhere]">SKU {med.sku}</span>
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
                             {med.activeIngredient}
                           </span>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 flex-col items-end text-right">
+                      <div className="flex max-w-[47%] flex-col items-end text-right [overflow-wrap:anywhere]">
                         <div className="tabular-nums font-mono text-sm font-semibold text-ink">
                           {formatRupiah(displayPrice)}
                           <span className="text-xs font-normal text-ink-muted">
@@ -289,9 +307,9 @@ export function PosSearchCommand({
                           </span>
                         </div>
 
-                        <div className="mt-0.5 flex items-center gap-1">
+                        <div className="mt-0.5 flex flex-wrap items-center justify-end gap-1">
                           <Package
-                            className={`h-3.5 w-3.5 ${
+                            className={`h-3.5 w-3.5 shrink-0 ${
                               isStockAvailable ? 'text-action' : 'text-danger'
                             }`}
                           />
@@ -317,8 +335,8 @@ export function PosSearchCommand({
               </ul>
             )}
 
-            <div className="border-t border-line bg-sunken px-4 py-2.5 text-xs text-ink-soft flex items-center justify-between">
-              <span>Gunakan panah ↑/↓ untuk memilih, Enter untuk memasukkan ke keranjang.</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-sunken px-4 py-2.5 text-xs text-ink-soft">
+              <span className="pos-shortcuts">Pilih dengan tombol panah, lalu tekan Enter.</span>
               <span className="font-semibold text-ink">{results.length} obat ditemukan</span>
             </div>
           </div>

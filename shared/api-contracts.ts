@@ -40,6 +40,25 @@ export interface ActiveAlertsResponseDto {
   items: ActiveAlertDto[];
 }
 
+export interface OutletOverviewTotalsDto {
+  revenue: number;
+  costOfGoodsSold: number;
+  transactionCount: number;
+  expenseTotal: number;
+  unpaidInvoiceTotal: number;
+  unpaidInvoiceCount: number;
+  lowStockProducts: number;
+  outOfStockProducts: number;
+}
+
+export interface OutletOverviewDto {
+  period: { dateFrom: string; dateTo: string; timeZone: 'Asia/Jakarta' };
+  filter: string | null;
+  outlets: Array<{ id: string | null; name: string }>;
+  totals: OutletOverviewTotalsDto;
+  rows: Array<{ id: string | null; name: string; totals: OutletOverviewTotalsDto }>;
+}
+
 export interface FinancialReportDto {
   period: { dateFrom: string; dateTo: string; timeZone: 'Asia/Jakarta' };
   summary: {
@@ -96,7 +115,15 @@ export interface FinancialReportDto {
 }
 
 export const API_ROUTES = {
+  KFA: { PRODUCTS: '/api/v1/kfa/products' },
   HEALTH: '/api/v1/health',
+  OUTLETS: {
+    LIST: '/api/v1/outlets',
+    CREATE: '/api/v1/outlets',
+    OVERVIEW: '/api/v1/outlets/overview',
+    CREATE_STAFF: (id: string) => `/api/v1/outlets/${id}/staff`,
+    CREATE_STAFF_INVITATION: (id: string) => `/api/v1/outlets/${id}/staff-invitations`,
+  },
   AUTH: {
     CONFIG: '/api/v1/auth/config',
     REGISTER: '/api/v1/auth/register',
@@ -105,6 +132,8 @@ export const API_ROUTES = {
     LOGOUT: '/api/v1/auth/logout',
     ME: '/api/v1/auth/me',
     UPDATE_PROFILE: '/api/v1/auth/me',
+    STAFF_INVITATION: (token: string) => `/api/v1/auth/staff-invitations/${encodeURIComponent(token)}`,
+    ACCEPT_STAFF_INVITATION: (token: string) => `/api/v1/auth/staff-invitations/${encodeURIComponent(token)}/accept`,
   },
   USERS: {
     LIST: '/api/v1/users',
@@ -140,10 +169,12 @@ export const API_ROUTES = {
     OFFER_IMPORT_PREVIEW: (id: string) => `/api/v1/marketplace/offer-imports/${id}`,
     OFFER_IMPORT_PUBLICATION_REVIEW: (id: string) =>
       `/api/v1/marketplace/offer-imports/${id}/publication-review`,
-    PUBLISH_OFFER_IMPORT: (id: string) =>
-      `/api/v1/marketplace/offer-imports/${id}/publish`,
+    PUBLISH_OFFER_IMPORT: (id: string) => `/api/v1/marketplace/offer-imports/${id}/publish`,
     OFFER_IMPORT_ROW_MAPPING: (importId: string, rowId: string) =>
       `/api/v1/marketplace/offer-imports/${importId}/rows/${rowId}/mapping`,
+    SUPPLIER_DIRECTORY: '/api/v1/marketplace/suppliers',
+    CATALOG: '/api/v1/marketplace/catalog',
+    REFERENCE_SNAPSHOT: '/api/v1/marketplace/reference-snapshot',
     OFFERS: '/api/v1/marketplace/offers',
     VALIDATE_SELECTION: '/api/v1/marketplace/selections/validate',
     PURCHASE_REQUESTS: '/api/v1/procurement/marketplace-requests',
@@ -169,6 +200,11 @@ export const API_ROUTES = {
     RECALCULATE_PARETO: '/api/v1/analytics/pareto/recalculate',
     FINANCIAL_REPORT: '/api/v1/analytics/financial-report',
   },
+  DISPENSINGS: {
+    CONFIG: '/api/v1/dispensings/config',
+    LOOKUP: '/api/v1/dispensings/lookup',
+    CONFIRM: '/api/v1/dispensings/confirm',
+  },
   EXPENSES: {
     LIST: '/api/v1/expenses',
     CREATE: '/api/v1/expenses',
@@ -185,6 +221,8 @@ export const API_ROUTES = {
   },
   NOTIFICATIONS: {
     ACTIVE: '/api/v1/notifications',
+    HISTORY: '/api/v1/notifications/history',
+    MARK_HISTORY_READ: (id: string) => `/api/v1/notifications/history/${id}/read`,
     NEAR_EXPIRY_DIGEST: '/api/v1/notifications/near-expiry-digest',
   },
 } as const;
@@ -226,7 +264,41 @@ export interface RegisterRequestDto {
   email: string;
   password: string;
   fullName: string;
+  pharmacyName?: string;
 }
+
+export type StaffRole = Exclude<UserRole, 'OWNER'>;
+
+export interface CreateStaffInvitationDto {
+  email: string;
+  fullName: string;
+  role: StaffRole;
+}
+
+export interface StaffInvitationDetailsDto {
+  email: string;
+  fullName: string;
+  role: StaffRole;
+  pharmacyName: string;
+  expiresAt: string;
+}
+
+export interface StaffInvitationCreatedDto {
+  email: string;
+  role: StaffRole;
+  expiresAt: string;
+}
+
+export interface AcceptStaffInvitationDto {
+  password: string;
+}
+
+export type OutletListDto = {
+  mode: 'legacy' | 'owner' | 'staff';
+  outlets: Array<{ id: string; name: string }>;
+};
+
+export type CreateOutletStaffDto = Omit<RegisterRequestDto, 'pharmacyName'>;
 
 export interface LoginRequestDto {
   email: string;
@@ -262,7 +334,26 @@ export interface MedicineUomDto extends UomConversionInputDto {
   medicineId: string;
 }
 
+export interface KfaProductDto {
+  code: string;
+  name: string;
+  tradeName: string | null;
+  strength: string | null;
+  dosageForm: string | null;
+  manufacturer: string | null;
+  registrationNumber: string | null;
+}
+
+export interface KfaSearchResponseDto {
+  items: KfaProductDto[];
+  page: number;
+  hasMore: boolean;
+  mode: 'fixture' | 'sandbox';
+}
+
 export interface MedicineSummaryDto {
+  kfaCode?: string | null;
+  kfaMode?: 'fixture' | 'sandbox' | null;
   id: string;
   sku: string;
   name: string;
@@ -281,6 +372,7 @@ export interface MedicineSummaryDto {
 }
 
 export interface CreateMedicineRequestDto {
+  kfaCode?: string | null;
   sku: string;
   name: string;
   categoryId: string;
@@ -522,6 +614,76 @@ export interface MarketplaceOffersResponseDto {
   baseUnit: string;
   asOf: string;
   offers: MarketplaceOfferDto[];
+}
+
+export type MarketplaceDirectoryAvailabilityFilter = 'ALL' | 'SELECTABLE' | 'BLOCKED';
+export type MarketplaceDirectorySort = 'name' | 'updated';
+
+export interface MarketplaceDirectoryQueryDto {
+  q?: string;
+  supplierId?: string;
+  productQ?: string;
+  availability?: MarketplaceDirectoryAvailabilityFilter;
+  sort?: MarketplaceDirectorySort;
+  page?: number;
+  limit?: 10 | 25 | 50;
+}
+
+export interface MarketplaceSupplierDirectoryItemDto {
+  supplierId: string;
+  supplierName: string;
+  location: string | null;
+  logoUrl: string | null;
+  offerCount: number;
+  selectableOfferCount: number;
+  latestObservedAt: string | null;
+  blockedReason: MarketplaceOfferBlockedReason | null;
+}
+
+export type MarketplaceSupplierDirectoryResponseDto = PaginatedResponse<MarketplaceSupplierDirectoryItemDto>;
+
+export interface MarketplaceCatalogItemDto {
+  medicineId: string;
+  medicineName: string;
+  sku: string;
+  baseUnit: string;
+  supplierCount: number;
+  offerCount: number;
+  referenceOffer: MarketplaceOfferDto | null;
+  latestObservedAt: string | null;
+}
+
+export type MarketplaceCatalogResponseDto = PaginatedResponse<MarketplaceCatalogItemDto>;
+
+export interface MarketplaceReferenceSnapshotQueryDto {
+  q?: string;
+  supplierName?: string;
+  productName?: string;
+  page?: number;
+  limit?: 10 | 25 | 50;
+}
+
+export interface MarketplaceReferenceSnapshotRowDto {
+  demo?: boolean;
+  activeOffer?: { medicineId: string; baseUnit: string; offer: MarketplaceOfferDto };
+  sourceRowId: string;
+  sourcePage: number;
+  productNameRaw: string;
+  supplierNameRaw: string;
+  offerPriceRaw: string;
+  referencePriceRaw: string;
+  discountRaw: string;
+  packageDisplayRaw: string;
+  availabilityRaw: string;
+  labelRaw: string;
+}
+
+export interface MarketplaceReferenceSnapshotResponseDto extends PaginatedResponse<MarketplaceReferenceSnapshotRowDto> {
+  snapshotKey: string;
+  source: 'Farmacare';
+  capturedAt: string;
+  orderable: false;
+  suppliers: Array<{ name: string; rowCount: number; demo?: boolean }>;
 }
 
 export interface ValidateMarketplaceSelectionRequestDto {
@@ -1022,4 +1184,25 @@ export interface PaginatedResponse<T> {
     totalItems: number;
     totalPages: number;
   };
+}
+
+
+export interface DispensingConfigDto {
+  mode: 'disabled' | 'fixture' | 'sandbox';
+}
+
+export interface PrescriptionLookupDto {
+  number: string;
+  mode: 'fixture' | 'sandbox';
+  patientName: string;
+  facilityName: string;
+  confirmedAt: string | null;
+  items: Array<{
+    id: string;
+    name: string;
+    kfaCode: string | null;
+    quantity: number | null;
+    unit: string | null;
+    alreadyRedeemed: boolean;
+  }>;
 }

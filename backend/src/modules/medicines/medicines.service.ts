@@ -19,6 +19,7 @@ import {
   SQL,
 } from 'drizzle-orm';
 import * as fs from 'fs';
+import { extname, join } from 'node:path';
 import {
   BatchExpiryStatus,
   BatchStockItemDto,
@@ -30,21 +31,27 @@ import {
 } from '@shared/api-contracts';
 import { SQL_JAKARTA_TODAY } from '../../common/timezone';
 import { DRIZZLE_DB, DrizzleDB } from '../../db';
+import { outletContext } from '../../db/outlet-context';
+import { outletMedicinePhotos } from '../../common/pipes/file-signature-validation.pipe';
 import {
   categories,
   medicineBatches,
   medicines,
   medicineUomConversions,
+  marketplacePurchaseRequestRequirements,
   pbfInvoiceItems,
   purchaseOrderItems,
   saleItems,
   stockCards,
   suppliers,
-  supplierProducts,
   supplierOfferVersions,
-} from '../../db/schema';
+  supplierProducts,
+} from '../../db/operational.schema';
 import { CreateMedicineDto, UomConversionItemDto } from './dto/create-medicine.dto';
 import { UpdateMedicineDto } from './dto/update-medicine.dto';
+
+import { medicineKfaLinks } from '../../db/medicine-kfa.schema';
+import { KfaService } from '../kfa/kfa.service';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -76,7 +83,10 @@ export interface DeleteMedicineResponseDto {
 
 @Injectable()
 export class MedicinesService {
-  constructor(@Inject(DRIZZLE_DB) private readonly db: DrizzleDB) {}
+  constructor(
+    @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
+    private readonly kfa: KfaService,
+  ) {}
 
   private assertValidUuidOrNotFound(id: string, entityLabel = 'Obat'): void {
     if (!id || !UUID_REGEX.test(id)) {
@@ -239,13 +249,16 @@ export class MedicinesService {
     const totalItems = Number(totalCount ?? 0);
     const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / limit);
 
+    const kfaMode = this.kfa.mode();
     const rows = await this.db
       .select({
         medicine: medicines,
         categoryName: categories.name,
+        kfaCode: medicineKfaLinks.code,
       })
       .from(medicines)
       .innerJoin(categories, eq(medicines.categoryId, categories.id))
+      .leftJoin(medicineKfaLinks, and(eq(medicineKfaLinks.medicineId, medicines.id), eq(medicineKfaLinks.mode, kfaMode)))
       .where(whereClause)
       .orderBy(desc(medicines.isActive), asc(medicines.name))
       .limit(limit)
@@ -315,7 +328,9 @@ export class MedicinesService {
       }
     }
 
-    const items: MedicineSummaryDto[] = rows.map(({ medicine, categoryName }) => ({
+    const items: MedicineSummaryDto[] = rows.map(({ medicine, categoryName, kfaCode }) => ({
+      kfaCode,
+      kfaMode: kfaCode && kfaMode !== 'disabled' ? kfaMode : null,
       id: medicine.id,
       sku: medicine.sku,
       name: medicine.name,
@@ -347,13 +362,16 @@ export class MedicinesService {
   async findOne(id: string, omitCost = false): Promise<MedicineDetailDto> {
     this.assertValidUuidOrNotFound(id, 'Obat');
 
+    const kfaMode = this.kfa.mode();
     const [row] = await this.db
       .select({
         medicine: medicines,
         categoryName: categories.name,
+        kfaCode: medicineKfaLinks.code,
       })
       .from(medicines)
       .innerJoin(categories, eq(medicines.categoryId, categories.id))
+      .leftJoin(medicineKfaLinks, and(eq(medicineKfaLinks.medicineId, medicines.id), eq(medicineKfaLinks.mode, kfaMode)))
       .where(eq(medicines.id, id))
       .limit(1);
 
@@ -428,6 +446,8 @@ export class MedicinesService {
     return {
       id: row.medicine.id,
       sku: row.medicine.sku,
+      kfaCode: row.kfaCode,
+      kfaMode: row.kfaCode && kfaMode !== 'disabled' ? kfaMode : null,
       name: row.medicine.name,
       categoryId: row.medicine.categoryId,
       categoryName: row.categoryName,
@@ -447,7 +467,7 @@ export class MedicinesService {
     };
   }
 
-  async create(dto: CreateMedicineDto): Promise<MedicineDetailDto> {
+  async create(dto: CreateMedicineDto, actorId?: string): Promise<MedicineDetailDto> {
     const trimmedSku = dto.sku.trim();
     const trimmedName = dto.name.trim();
     const trimmedIngredient = dto.activeIngredient.trim();
@@ -482,6 +502,7 @@ export class MedicinesService {
       );
     }
 
+    const match = dto.kfaCode ? await this.kfa.detail(dto.kfaCode) : null;
     const createdMedicineId = await this.db.transaction(async (tx) => {
       const [insertedMedicine] = await tx
         .insert(medicines)
@@ -508,14 +529,21 @@ export class MedicinesService {
 
       await tx.insert(medicineUomConversions).values(uomValues);
 
+      if (match) {
+        await tx.insert(medicineKfaLinks).values({
+          medicineId: insertedMedicine.id, code: match.product.code, mode: match.mode, verifiedBy: actorId,
+        });
+      }
+
       return insertedMedicine.id;
     });
 
     return this.findOne(createdMedicineId);
   }
 
-  async update(id: string, dto: UpdateMedicineDto): Promise<MedicineDetailDto> {
+  async update(id: string, dto: UpdateMedicineDto, actorId?: string): Promise<MedicineDetailDto> {
     this.assertValidUuidOrNotFound(id, 'Obat');
+    const match = dto.kfaCode ? await this.kfa.detail(dto.kfaCode) : null;
     await this.db.transaction(async (tx) => {
       const [existing] = await tx.select().from(medicines)
         .where(eq(medicines.id, id)).for('update');
@@ -566,6 +594,14 @@ export class MedicinesService {
         isActive: dto.isActive ?? existing.isActive,
         updatedAt: new Date(),
       }).where(eq(medicines.id, id));
+      if (match) {
+        const values = { code: match.product.code, mode: match.mode, verifiedAt: new Date(), verifiedBy: actorId };
+        await tx.insert(medicineKfaLinks).values({ medicineId: id, ...values })
+          .onConflictDoUpdate({ target: [medicineKfaLinks.medicineId, medicineKfaLinks.mode], set: values });
+      } else if (dto.kfaCode === null) {
+        await tx.delete(medicineKfaLinks).where(and(eq(medicineKfaLinks.medicineId, id), eq(medicineKfaLinks.mode, this.kfa.mode())));
+      }
+
       if (dto.uomConversions !== undefined) {
         await tx.delete(medicineUomConversions).where(eq(medicineUomConversions.medicineId, id));
         await tx.insert(medicineUomConversions).values(dto.uomConversions.map((uom) => ({
@@ -583,66 +619,82 @@ export class MedicinesService {
 
   async remove(id: string): Promise<DeleteMedicineResponseDto> {
     this.assertValidUuidOrNotFound(id, 'Obat');
-    return this.db.transaction(async (tx) => {
-      const [existing] = await tx
-        .select()
-        .from(medicines)
-        .where(eq(medicines.id, id))
-        .for('update')
-        .limit(1);
 
-      if (!existing) {
-        throw new NotFoundException(
-          `Penghapusan obat gagal dilakukan. Obat dengan ID ${id} tidak ditemukan di basis data. Silakan segarkan daftar katalog obat Anda.`,
-        );
-      }
+    const [existing] = await this.db
+      .select()
+      .from(medicines)
+      .where(eq(medicines.id, id))
+      .limit(1);
 
-      const [[batchCount], [invoiceItemCount], [stockCardCount], [saleItemCount], [poItemCount], [supplierProductCount], [supplierOfferVersionCount]] =
-        await Promise.all([
-          tx.select({ cnt: count() }).from(medicineBatches).where(eq(medicineBatches.medicineId, id)),
-          tx.select({ cnt: count() }).from(pbfInvoiceItems).where(eq(pbfInvoiceItems.medicineId, id)),
-          tx.select({ cnt: count() }).from(stockCards).where(eq(stockCards.medicineId, id)),
-          tx.select({ cnt: count() }).from(saleItems).where(eq(saleItems.medicineId, id)),
-          tx.select({ cnt: count() }).from(purchaseOrderItems).where(eq(purchaseOrderItems.medicineId, id)),
-          tx.select({ cnt: count() }).from(supplierProducts).where(eq(supplierProducts.medicineId, id)),
-          tx.select({ cnt: count() }).from(supplierOfferVersions).where(eq(supplierOfferVersions.medicineId, id)),
-        ]);
+    if (!existing) {
+      throw new NotFoundException(
+        `Penghapusan obat gagal dilakukan. Obat dengan ID ${id} tidak ditemukan di basis data. Silakan segarkan daftar katalog obat Anda.`,
+      );
+    }
 
-      const totalReferences =
-        Number(batchCount?.cnt ?? 0) +
-        Number(invoiceItemCount?.cnt ?? 0) +
-        Number(stockCardCount?.cnt ?? 0) +
-        Number(saleItemCount?.cnt ?? 0) +
-        Number(poItemCount?.cnt ?? 0) +
-        Number(supplierProductCount?.cnt ?? 0) +
-        Number(supplierOfferVersionCount?.cnt ?? 0);
+    const [[batchCount], [invoiceItemCount], [stockCardCount], [saleItemCount], [poItemCount], [supplierProductCount], [offerVersionCount], [requirementCount]] =
+      await Promise.all([
+        this.db
+          .select({ cnt: count() })
+          .from(medicineBatches)
+          .where(eq(medicineBatches.medicineId, id)),
+        this.db
+          .select({ cnt: count() })
+          .from(pbfInvoiceItems)
+          .where(eq(pbfInvoiceItems.medicineId, id)),
+        this.db
+          .select({ cnt: count() })
+          .from(stockCards)
+          .where(eq(stockCards.medicineId, id)),
+        this.db
+          .select({ cnt: count() })
+          .from(saleItems)
+          .where(eq(saleItems.medicineId, id)),
+        this.db
+          .select({ cnt: count() })
+          .from(purchaseOrderItems)
+          .where(eq(purchaseOrderItems.medicineId, id)),
+        this.db.select({ cnt: count() }).from(supplierProducts).where(eq(supplierProducts.medicineId, id)),
+        this.db.select({ cnt: count() }).from(supplierOfferVersions).where(eq(supplierOfferVersions.medicineId, id)),
+        this.db.select({ cnt: count() }).from(marketplacePurchaseRequestRequirements)
+          .where(eq(marketplacePurchaseRequestRequirements.medicineId, id)),
+      ]);
 
-      if (totalReferences > 0) {
-        await tx
-          .update(medicines)
-          .set({
-            isActive: false,
-            updatedAt: new Date(),
-          })
-          .where(eq(medicines.id, id));
+    const totalReferences =
+      Number(batchCount?.cnt ?? 0) +
+      Number(invoiceItemCount?.cnt ?? 0) +
+      Number(stockCardCount?.cnt ?? 0) +
+      Number(saleItemCount?.cnt ?? 0) +
+      Number(poItemCount?.cnt ?? 0) +
+      Number(supplierProductCount?.cnt ?? 0) +
+      Number(offerVersionCount?.cnt ?? 0) +
+      Number(requirementCount?.cnt ?? 0);
 
-        return {
-          id,
-          deleted: true,
-          mode: 'SOFT_DEACTIVATE' as const,
+    if (totalReferences > 0) {
+      await this.db
+        .update(medicines)
+        .set({
           isActive: false,
-        };
-      }
-
-      await tx.delete(medicines).where(eq(medicines.id, id));
+          updatedAt: new Date(),
+        })
+        .where(eq(medicines.id, id));
 
       return {
         id,
         deleted: true,
-        mode: 'HARD_DELETE' as const,
+        mode: 'SOFT_DEACTIVATE',
         isActive: false,
       };
-    });
+    }
+
+    await this.db.delete(medicines).where(eq(medicines.id, id));
+
+    return {
+      id,
+      deleted: true,
+      mode: 'HARD_DELETE',
+      isActive: false,
+    };
   }
 
   async uploadImage(
@@ -681,7 +733,9 @@ export class MedicinesService {
       );
     }
 
-    const imagePath = `/uploads/medicines/${file.filename}`;
+    const imagePath = outletContext.getStore()
+      ? `/api/v1/medicines/${id}/image/${file.filename}`
+      : `/uploads/medicines/${file.filename}`;
 
     await this.db
       .update(medicines)
@@ -692,5 +746,21 @@ export class MedicinesService {
       .where(eq(medicines.id, id));
 
     return this.findOne(id);
+  }
+
+  async privateImage(id: string, fileName: string) {
+    const outletId = outletContext.getStore();
+    if (!outletId || !/^[a-f0-9-]{36}\.(jpg|png|webp)$/.test(fileName)) throw new NotFoundException('Foto obat tidak ditemukan.');
+    const [medicine] = await this.db.select({ imagePath: medicines.imagePath }).from(medicines).where(eq(medicines.id, id));
+    if (medicine?.imagePath !== `/api/v1/medicines/${id}/image/${fileName}`) throw new NotFoundException('Foto obat tidak ditemukan.');
+    const path = join(outletMedicinePhotos(outletId), fileName);
+    try {
+      await fs.promises.access(path, fs.constants.R_OK);
+    } catch {
+      throw new NotFoundException('Berkas foto obat belum tersedia.');
+    }
+    const extension = extname(fileName);
+    const contentType = extension === '.jpg' ? 'image/jpeg' : extension === '.png' ? 'image/png' : 'image/webp';
+    return { path, contentType };
   }
 }

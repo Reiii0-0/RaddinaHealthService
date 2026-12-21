@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "license": "AGPL-3.0-only",
   "private": true,
+  "packageManager": "pnpm@12.11.2",
   "description": "Raddina Health Service (RHS) - Farmacare-Grade Pharmacy Operations & POS Engine",
   "scripts": {
     "dev": "pnpm --parallel -r dev",
@@ -14,12 +15,6 @@
     "test:e2e": "pnpm --filter backend test:e2e",
     "test:cov": "pnpm --filter backend test:cov",
     "typecheck": "pnpm --filter backend exec tsc --noEmit && pnpm --filter frontend exec tsc --noEmit"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "argon2",
-      "esbuild"
-    ]
   },
   "engines": {
     "node": ">=22.0.0",

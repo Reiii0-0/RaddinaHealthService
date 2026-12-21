@@ -29,6 +29,7 @@ import { ApiError, marketplaceApi, medicinesApi, suppliersApi } from '@/lib/api-
 import { formatDateId, formatNumberId, formatRupiah, formatRupiahCost } from '@/lib/formatters';
 import { navigateTo } from '@/components/layout/AppShell';
 import { useWorstCaseMode } from '@/lib/worst-case-fixtures';
+import { useAuthStore } from '@/stores/auth.store';
 
 const MAX_CSV_BYTES = 1_048_576;
 const RECENT_IMPORTS_KEY = 'rhs.marketplace.offer-imports.v1';
@@ -66,9 +67,9 @@ function isRecentImport(value: unknown): value is MarketplaceOfferImportDto {
   );
 }
 
-function readRecentImports(): MarketplaceOfferImportDto[] {
+function readRecentImports(key: string): MarketplaceOfferImportDto[] {
   try {
-    const stored = window.localStorage.getItem(RECENT_IMPORTS_KEY);
+    const stored = window.localStorage.getItem(key);
     if (!stored) return [];
     const parsed: unknown = JSON.parse(stored);
     return Array.isArray(parsed) ? parsed.filter(isRecentImport).slice(0, MAX_RECENT_IMPORTS) : [];
@@ -77,18 +78,18 @@ function readRecentImports(): MarketplaceOfferImportDto[] {
   }
 }
 
-function persistRecentImports(items: MarketplaceOfferImportDto[]): void {
+function persistRecentImports(items: MarketplaceOfferImportDto[], key: string): void {
   try {
-    window.localStorage.setItem(RECENT_IMPORTS_KEY, JSON.stringify(items.slice(0, MAX_RECENT_IMPORTS)));
+    window.localStorage.setItem(key, JSON.stringify(items.slice(0, MAX_RECENT_IMPORTS)));
   } catch {
     // The current import remains usable when browser storage is unavailable.
   }
 }
 
-function initialImportId(): string {
+function initialImportId(key: string): string {
   const requested = new URLSearchParams(window.location.search).get('importId') ?? '';
   if (IMPORT_ID_PATTERN.test(requested)) return requested;
-  return readRecentImports()[0]?.id ?? '';
+  return readRecentImports(key)[0]?.id ?? '';
 }
 
 function getFileIssues(error: unknown): FileLevelIssue[] {
@@ -250,6 +251,9 @@ function rowCellText(row: MarketplaceOfferImportRowDto, header: MarketplaceCsvHe
 }
 
 export const MarketplaceImportPage: React.FC = () => {
+  const userId = useAuthStore((state) => state.user?.id);
+  const outletId = useAuthStore((state) => state.outletId);
+  const recentImportsKey = `${RECENT_IMPORTS_KEY}:${userId ?? 'guest'}:${outletId ?? 'legacy'}`;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewRequestId = useRef(0);
   const medicineSearchRequestId = useRef(0);
@@ -263,8 +267,8 @@ export const MarketplaceImportPage: React.FC = () => {
   const [uploadError, setUploadError] = useState('');
   const [fileIssues, setFileIssues] = useState<FileLevelIssue[]>([]);
   const [isUploading, setIsUploading] = useState(false);
-  const [recentImports, setRecentImports] = useState<MarketplaceOfferImportDto[]>(readRecentImports);
-  const [selectedImportId, setSelectedImportId] = useState(initialImportId);
+  const [recentImports, setRecentImports] = useState<MarketplaceOfferImportDto[]>(() => readRecentImports(recentImportsKey));
+  const [selectedImportId, setSelectedImportId] = useState(() => initialImportId(recentImportsKey));
   const activeImportIdRef = useRef(selectedImportId);
   const importViewGenerationRef = useRef(0);
   const [preview, setPreview] = useState<MarketplaceOfferImportPreviewDto | null>(null);
@@ -289,6 +293,7 @@ export const MarketplaceImportPage: React.FC = () => {
   const [isConfirmingMapping, setIsConfirmingMapping] = useState(false);
   const [mappingConfirmError, setMappingConfirmError] = useState('');
   const [mappingNotice, setMappingNotice] = useState<MappingNotice | null>(null);
+  const recentScopeRef = useRef(recentImportsKey);
 
   const selectImportView = (id: string) => {
     activeImportIdRef.current = id;
@@ -300,6 +305,26 @@ export const MarketplaceImportPage: React.FC = () => {
     activeImportIdRef.current = selectedImportId;
     previewQueryRef.current = { page, limit, statusFilter };
   }, [selectedImportId, page, limit, statusFilter]);
+
+  useEffect(() => {
+    if (recentScopeRef.current === recentImportsKey) return;
+    recentScopeRef.current = recentImportsKey;
+    previewRequestId.current++;
+    importViewGenerationRef.current++;
+    mappingEditorGenerationRef.current++;
+    const nextImports = readRecentImports(recentImportsKey);
+    const nextImportId = nextImports[0]?.id ?? '';
+    activeImportIdRef.current = nextImportId;
+    setRecentImports(nextImports);
+    setSelectedImportId(nextImportId);
+    setPreview(null);
+    setPreviewError('');
+    setMappingRowId('');
+    setSelectedMedicineId('');
+    setSelectedMedicine(null);
+    setMappingNotice(null);
+    updateImportUrl(nextImportId);
+  }, [recentImportsKey]);
 
   const activeSuppliers = suppliers.filter((supplier) => supplier.isActive);
 
@@ -329,10 +354,10 @@ export const MarketplaceImportPage: React.FC = () => {
   const rememberImport = useCallback((item: MarketplaceOfferImportDto) => {
     setRecentImports((current) => {
       const next = [item, ...current.filter((existing) => existing.id !== item.id)].slice(0, MAX_RECENT_IMPORTS);
-      persistRecentImports(next);
+      persistRecentImports(next, recentImportsKey);
       return next;
     });
-  }, []);
+  }, [recentImportsKey]);
 
   const loadPreview = useCallback(async (id: string, requestedPage: number, requestedLimit: number, requestedStatus: MarketplaceOfferImportRowStatus | '') => {
     if (!id) {
@@ -391,7 +416,6 @@ export const MarketplaceImportPage: React.FC = () => {
     try {
       const result = await medicinesApi.list({
         search: query.trim() || undefined,
-        isActive: 'true',
         page: 1,
         limit: 25,
       });
