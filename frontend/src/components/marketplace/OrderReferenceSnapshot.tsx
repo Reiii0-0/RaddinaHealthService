@@ -1,8 +1,8 @@
 import { useId, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, GitCompareArrows, Plus, Search } from 'lucide-react';
-import type { MarketplaceReferenceSnapshotRowDto } from '@shared/api-contracts';
+import type { MarketplaceReferenceSnapshotRowDto, SupplierDto } from '@shared/api-contracts';
 import { Pagination } from '@/components/shared/Pagination';
-import { marketplaceApi } from '@/lib/api-client';
+import { marketplaceApi, suppliersApi } from '@/lib/api-client';
 import { formatDateId, formatNumberId, formatRupiah } from '@/lib/formatters';
 import { OrderLoadState, follow } from './OrderCatalog';
 import { control, linkStyle, parseQuantity, primary, secondary, useOrderRead, type OrderSelection, type ReferenceDraftLine } from './order-workspace';
@@ -21,6 +21,23 @@ const activeOffers = { view: 'penawaran', supplierId: undefined, activePbf: unde
 
 function recorded(value: string) {
   return value.trim() && value.trim() !== '-';
+}
+
+function supplierNameKey(name: string) {
+  return name.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('id');
+}
+
+function SupplierContact({ supplier }: { supplier: SupplierDto | undefined }) {
+  const email = supplier?.email.trim();
+  const phone = supplier?.phone.trim();
+  const dialNumber = phone?.replace(/[\s().-]/gu, '');
+  if (!email && !phone) return <p className="text-sm text-ink-soft">Kontak PBF belum tercatat di apotek ini.</p>;
+
+  return <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
+    {email && <p>Email <a className={linkStyle} href={`mailto:${encodeURIComponent(email)}`}>{email}</a></p>}
+    {phone && <p>Telepon {dialNumber && /^\+?\d+$/u.test(dialNumber)
+      ? <a className={linkStyle} href={`tel:${dialNumber}`}>{phone}</a> : phone}</p>}
+  </div>;
 }
 
 const medicinePlaceholder = '/images/order-medicine-placeholder.webp';
@@ -52,6 +69,16 @@ export function OrderReferenceSnapshot({
       ? { productName: product, page, limit }
       : { q: dataQuery || undefined, supplierName: supplier || undefined, page: directoryOnly ? 1 : page, limit: directoryOnly ? 10 : limit }, signal),
   );
+  const contacts = useOrderRead(
+    JSON.stringify([scope, 'supplier-contacts', directory]),
+    (signal) => directory ? suppliersApi.list(undefined, signal) : Promise.resolve([]),
+  );
+
+  function contactFor(name: string) {
+    const matches = contacts.data?.filter((entry) => entry.isActive && supplierNameKey(entry.name) === supplierNameKey(name));
+    return matches?.length === 1 ? matches[0] : undefined;
+  }
+
   const pickedQuantities = new Map(picked.map((row) => [row.sourceRowId, row.quantityPacks]));
   const offerQuantities = new Map(selections.map((item) => [item.offerVersionId, item.quantityPacks]));
   const suppliers = catalog.data?.suppliers.filter(({ name }) => name.toLocaleLowerCase('id').includes(query.toLocaleLowerCase('id'))) ?? [];
@@ -77,6 +104,9 @@ export function OrderReferenceSnapshot({
       </p>}
     </header>
 
+    {directory && <OrderLoadState {...contacts} label="kontak PBF" />}
+    {directory && supplier && !product && contacts.data && <SupplierContact supplier={contactFor(supplier)} />}
+
     {!product && <div className="flex flex-wrap items-center gap-3">
       <CatalogSearch key={`${directoryOnly}:${supplier}:${query}`} initial={query} label={search} onSearch={(value) =>
         onChange({ [directoryOnly ? 'refPbfQ' : 'refQ']: value || undefined, refPage: undefined })
@@ -100,12 +130,13 @@ export function OrderReferenceSnapshot({
       suppliers.length ? <ul className="pbf-market__suppliers">
         {suppliers.map(({ name, rowCount, demo }) => {
           const next = { ...supplierDirectory, refSupplier: name };
-          return <li key={name} className="min-w-0">
-            <a href={href(next)} onClick={(event) => follow(event, () => onChange(next))} className="pbf-market__supplier">
+          return <li key={name} className="pbf-market__supplier min-w-0">
+            <a href={href(next)} onClick={(event) => follow(event, () => onChange(next))} className="block rounded-control hover:underline">
               <strong className="[overflow-wrap:anywhere]">{name}</strong>
-              <span className="text-sm tabular-nums text-ink-soft">{formatNumberId(rowCount)} produk{demo ? ' · Demo' : ' tercatat'}</span>
+              <span className="block text-sm tabular-nums text-ink-soft">{formatNumberId(rowCount)} produk{demo ? ' · Demo' : ' tercatat'}</span>
               <span className="mt-2 inline-flex items-center gap-2 text-sm font-semibold text-action">Lihat katalog <ArrowRight size={16} aria-hidden="true" /></span>
             </a>
+            {contacts.data && <SupplierContact supplier={contactFor(name)} />}
           </li>;
         })}
       </ul> : <p role="status" className="py-4 text-sm text-ink-soft">{query ? 'Nama PBF tidak ditemukan. Coba kata pencarian lain.' : 'Belum ada katalog referensi untuk apotek ini.'}</p>

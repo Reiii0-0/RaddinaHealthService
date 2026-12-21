@@ -652,10 +652,11 @@ export const medicinesApi = {
 };
 
 export const suppliersApi = {
-  list: async (params?: { search?: string; page?: number; limit?: number }): Promise<SupplierDto[]> => {
+  list: async (params?: { search?: string; page?: number; limit?: number }, signal?: AbortSignal): Promise<SupplierDto[]> => {
     const res = await apiClient.get<SupplierDto[] | PaginatedResponse<SupplierDto>>(
       API_ROUTES.SUPPLIERS.LIST,
       params,
+      { signal },
     );
     return Array.isArray(res) ? res : res.items ?? [];
   },
