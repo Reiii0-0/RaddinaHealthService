@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import {
-  ArrowRight,
-  ArrowUpRight,
   Boxes,
   CalendarClock,
   ChartNoAxesCombined,
@@ -289,7 +287,7 @@ export function LandingPage() {
 
   const heroPanel = (
     <div className="glass glass-fefo">
-      <div className="glass-head"><span className="glass-icon"><CalendarClock aria-hidden="true" /></span><span>Prioritas kedaluwarsa</span><span className="ellipsis">···</span></div>
+      <div className="glass-head"><span className="glass-icon"><CalendarClock aria-hidden="true" /></span><span>Prioritas kedaluwarsa</span></div>
       <div className="glass-med">Sanmol 500 mg</div><div className="glass-sub">15 tablet · 2 batch</div>
       <div className="allocation"><span /><span /></div>
       <div className="glass-row"><span><i className="dot dot-mint" />B2401 <small>ED 12/2026</small></span><strong>10 tab</strong></div>
@@ -307,7 +305,7 @@ export function LandingPage() {
             <img className="brand-wordmark" src="/brand/raddina-approved-navbar.png" width={769} height={223} alt="" />
           </a>
           <div className="nav-links"><a href="#peran">Fitur</a><a href="#alasan">Keunggulan</a><a href="#bukti">Kalkulator</a><a href="#harga">Harga</a></div>
-          <div className="nav-actions"><a className="btn btn-login" href="/login">Masuk</a>{publicRegistrationEnabled && <a className="btn btn-white" href="/register">Daftar <ArrowUpRight aria-hidden="true" /></a>}</div>
+          <div className="nav-actions"><a className="btn btn-login" href="/login">Masuk</a>{publicRegistrationEnabled && <a className="btn btn-white" href="/register">Daftar</a>}</div>
         </nav>
         <header className="hero-inner shell">
           <div className="hero-stage" aria-label="Ilustrasi kapsul obat dan preview transaksi">
@@ -316,7 +314,7 @@ export function LandingPage() {
             <div className="capsule-wrap" aria-hidden="true"><img src="/brand/capsule.webp" alt="" className="capsule" width="640" height="800" /></div>
             {heroPanel}
             <div className="glass glass-pay">
-              <div className="glass-head"><span className="glass-icon"><ReceiptText aria-hidden="true" /></span><span>Ringkasan penjualan</span><span className="ellipsis">···</span></div>
+              <div className="glass-head"><span className="glass-icon"><ReceiptText aria-hidden="true" /></span><span>Ringkasan penjualan</span></div>
               <div className="glass-amount">Rp45.750</div><div className="glass-status"><Check aria-hidden="true" />Total terhitung</div>
               <div className="glass-row"><span>Dibayar</span><strong>Rp50.000</strong></div>
               <div className="glass-row"><span>Kembalian</span><strong>Rp4.250</strong></div>
@@ -326,7 +324,7 @@ export function LandingPage() {
           <div className="hero-copy">
             <h1>Stok siap saat dicari.<br /><em>Modal tak tertahan di rak.</em></h1>
             <p>Ketahui obat yang perlu dipesan hari ini, dahulukan batch yang mendekati kedaluwarsa, dan arahkan belanja ke produk penyumbang omzet terbesar.</p>
-            <div className="cta"><a className="btn btn-dark" href="/login">Masuk ke ruang kerja <ArrowUpRight aria-hidden="true" /></a><a className="btn btn-outline" href="#harga">Lihat paket harga ↓</a></div>
+            <div className="cta"><a className="btn btn-dark" href="/login">Masuk ke ruang kerja</a><a className="btn btn-outline" href="#harga">Lihat paket harga</a></div>
             <p className="demo-note">Pratinjau fitur memakai data contoh. Tidak ada transaksi nyata.</p>
           </div>
         </header>
@@ -362,7 +360,7 @@ export function LandingPage() {
                 </article>
               ))}
             </div>
-            <div className="feature-bottom"><span>Pratinjau fitur menggunakan data contoh.</span><a className="text-button" href="/login">Jelajahi fitur {role.label.toLowerCase()} <ArrowUpRight aria-hidden="true" /></a></div>
+            <div className="feature-bottom"><span>Pratinjau fitur menggunakan data contoh.</span><a className="text-button" href="/login">Jelajahi fitur {role.label.toLowerCase()}</a></div>
           </div>
         </section>
 
@@ -401,11 +399,21 @@ export function LandingPage() {
             </div>
             <p className="measurement">Ilustrasi berdasarkan asumsi di atas, bukan hasil pelanggan atau jaminan penghematan dari RHS.</p>
             <div className="roi-card" data-reveal="surface">
-              <div className="roi-copy"><h3>Berapa nilai stok yang berisiko di apotek Anda?</h3><p>Masukkan perkiraan kehilangan obat dan harga pokoknya. Lihat besarnya modal yang dapat dijaga jika Anda mencapai target pengurangan kasus kedaluwarsa.</p><div className="roi-price"><span>Potensi penghematan per tahun</span><strong>{rupiah(annualSaving)}</strong><small>Di luar biaya langganan dan implementasi.</small></div><a className="btn btn-dark" href="#harga">Bandingkan biaya paket <ArrowUpRight aria-hidden="true" /></a></div>
+              <div className="roi-copy"><h3>Berapa nilai stok yang berisiko di apotek Anda?</h3><p>Masukkan perkiraan kehilangan obat dan harga pokoknya. Lihat besarnya modal yang dapat dijaga jika Anda mencapai target pengurangan kasus kedaluwarsa.</p><div className="roi-price"><span>Potensi penghematan per tahun</span><strong>{rupiah(annualSaving)}</strong><small>Di luar biaya langganan dan implementasi.</small></div><a className="btn btn-dark" href="#harga">Bandingkan biaya paket</a></div>
               <div className="roi-fields" role="group" aria-label="Kalkulator biaya stok">
                 <div className="field"><label htmlFor="roi-units">Obat kedaluwarsa per bulan</label><div className="roi-input"><input id="roi-units" type="number" min="0" max="100000" step="1" value={units} onChange={(event) => updateWholeNumber(event.target.value, 100_000, setUnits)} /><span>unit</span></div></div>
                 <div className="field"><label htmlFor="roi-cost">Harga pokok rata-rata per unit</label><div className="roi-input"><span>Rp</span><input id="roi-cost" type="number" min="0" max="10000000" step="500" value={unitCost} onChange={(event) => updateWholeNumber(event.target.value, 10_000_000, setUnitCost)} /></div></div>
-                <div className="field"><div className="range-head"><label htmlFor="roi-target">Target penurunan kerugian</label><output id="roi-target-value" htmlFor="roi-target">{target}%</output></div><input type="range" id="roi-target" min="0" max="100" step="5" value={target} onChange={(event) => setTarget(Number(event.target.value))} /><div className="range-ends"><span>0%</span><span>100%</span></div></div>
+                <div className="field"><div className="range-head"><label htmlFor="roi-target">Target penurunan kerugian</label><output id="roi-target-value" htmlFor="roi-target">{target}%</output></div><input
+                  type="range"
+                  id="roi-target"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={target}
+                  aria-valuetext={`${target}%`}
+                  style={{ '--range-position': target / 100 } as CSSProperties}
+                  onChange={(event) => setTarget(event.target.valueAsNumber)}
+                /><div className="range-ends"><span>0%</span><span>100%</span></div></div>
                 <div className="roi-mini"><span>Dasar hitung</span><p>Unit × harga pokok × 12 bulan × target pengurangan.</p><button className="text-button" type="button" onClick={() => { setUnits(20); setUnitCost(25_000); setTarget(25); }}>Reset ke contoh awal</button></div>
               </div>
               <p className="sr-only" aria-live="polite">Biaya tahunan {rupiah(yearlyLoss)}. Simulasi penghematan {rupiah(annualSaving)}.</p>
@@ -421,7 +429,7 @@ export function LandingPage() {
               <article className={`plan ${index === 1 ? 'plus' : ''}`} key={plan.name}>
                 <h3>{plan.name}</h3><p>{plan.desc}</p><div className="price">{rupiah(prices[index])} <span>/ {annualBilling ? 'tahun' : 'bulan'}</span></div><small className="cost">{annualBilling ? `Hemat ${rupiah([99_000, 199_000][index] * 2)} dibandingkan 12 bulan.` : 'Tagihan bulanan untuk satu apotek.'}</small>
                 <ul>{plan.features.map((feature) => <li key={feature}><Check aria-hidden="true" />{feature}</li>)}</ul>
-                {publicRegistrationEnabled && <a className={`btn ${index === 1 ? 'btn-white' : 'btn-outline'}`} href="/register">Buat akun <ArrowUpRight aria-hidden="true" /></a>}
+                {publicRegistrationEnabled && <a className={`btn ${index === 1 ? 'btn-white' : 'btn-outline'}`} href="/register">Buat akun</a>}
               </article>
             ))}
           </div><p className="price-note">Simulasi paket dan harga. Pendaftaran tidak berarti pembelian atau pembayaran.</p>
@@ -431,7 +439,7 @@ export function LandingPage() {
       <footer className="footer">
         <div className="footer-grain" aria-hidden="true" />
         <div className="shell">
-          <div className="footer-call" data-reveal="heading"><h2>Obat apa yang perlu<br /><em>Anda pesan hari ini?</em></h2><div className="footer-ctas"><a className="btn btn-white" href={publicRegistrationEnabled ? '/register' : '/login'}>{publicRegistrationEnabled ? 'Buat akun' : 'Masuk ke Raddina'} <ArrowUpRight aria-hidden="true" /></a><a className="btn btn-outline" href="/login">Lihat ruang kerja <ArrowRight aria-hidden="true" /></a></div></div>
+          <div className="footer-call" data-reveal="heading"><h2>Obat apa yang perlu<br /><em>Anda pesan hari ini?</em></h2><div className="footer-ctas"><a className="btn btn-white" href={publicRegistrationEnabled ? '/register' : '/login'}>{publicRegistrationEnabled ? 'Buat akun' : 'Masuk ke Raddina'}</a><a className="btn btn-outline" href="/login">Lihat ruang kerja</a></div></div>
           <div className="wordmark" aria-hidden="true">Raddina</div>
           <div className="footer-card">
             <div className="footer-cols">
@@ -440,7 +448,7 @@ export function LandingPage() {
                   <img className="brand-wordmark" src="/brand/raddina-approved-footer.png" width={769} height={223} alt="" />
                 </a>
                 <p>Satu tempat untuk membantu tim apotek mengelola obat, transaksi, dan penjualan.</p>
-                <a className="text-button" href="#top">Kembali ke atas ↑</a>
+                <a className="text-button" href="#top">Kembali ke atas</a>
               </div>
               <div><h4>Modul</h4><a href="/pos">Kasir POS</a><a href="/medicines">Katalog obat</a><a href="/invoices">Faktur PBF</a><a href="/stock-cards">Kartu stok</a><a href="/pareto-defekta">Pareto dan Defekta</a></div>
               <div><h4>Untuk Anda</h4><a href="#peran" onClick={() => setActiveRole(0)}>Apoteker</a><a href="#peran" onClick={() => setActiveRole(1)}>Pemilik apotek</a><a href="#peran" onClick={() => setActiveRole(2)}>Kasir</a></div>
