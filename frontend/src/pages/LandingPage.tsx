@@ -395,7 +395,7 @@ export function LandingPage() {
             <div className="metrics roi-metrics" data-reveal="metrics" aria-label="Ilustrasi biaya stok dan skenario penghematan">
               <Metric id="roi-monthly" value={monthlyLoss} label="Biaya per bulan" detail="Modal barang yang tidak terjual." />
               <Metric id="roi-yearly" value={yearlyLoss} label="Biaya dalam setahun" detail="Jika pola kehilangan stok berulang." />
-              <Metric id="roi-saving" value={annualSaving} label="Potensi modal terselamatkan/tahun" detail={`Ilustrasi bila biaya berkurang ${target}%.`} />
+              <Metric id="roi-saving" value={annualSaving} label="Simulasi penghematan per tahun" detail={`Ilustrasi bila biaya berkurang ${target}%.`} />
             </div>
             <p className="measurement">Ilustrasi berdasarkan asumsi di atas, bukan hasil pelanggan atau jaminan penghematan dari RHS.</p>
             <div className="roi-card" data-reveal="surface">
