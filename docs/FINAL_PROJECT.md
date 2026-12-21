@@ -8,7 +8,7 @@ This page is for the lecturer and teaching assistants reviewing the final projec
 
 ## Presentation and source
 
-- **YouTube presentation (unlisted):** `https://youtu.be/VIDEO_ID` (placeholder). The final recording should demonstrate each user story, explain the source code, and keep the presenter visible throughout. The course also requests the final URL in a separate `youtube.link` file.
+- **YouTube presentation (unlisted):** [Watch the presentation](https://youtu.be/CN4DSZTndvo). The final recording should demonstrate each user story, explain the source code, and keep the presenter visible throughout. The course also requests the final URL in a separate `youtube.link` file.
 - **Source code:** [RHS GitHub repository](https://github.com/Reiii0-0/RaddinaHealthService)
 - **Hosted demo:** [raddina.arrete.me](https://raddina.arrete.me). The host may run an earlier revision. Follow the [local setup guide](../README.md#quick-start) to run the current code.
 
