@@ -10,6 +10,7 @@ Raddina Health Service is a pharmacy operations application for Indonesia. It co
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6)
 
 The [live demo](https://raddina.arrete.me) uses synthetic data. Sign in with a [demo account](#demo-accounts). The hosted demo may run an earlier revision than this repository.
+Lecturers and teaching assistants can find the submission details in the [final project guide](docs/FINAL_PROJECT.md).
 
 > RHS is a Framework Programming final project (PBKK `[X02]`). The prototype has no pharmacy system certification. RHS checks the stored pharmacist license (SIPA) details locally. See [docs/PRODUCT.md](docs/PRODUCT.md) for scope and limits.
 
