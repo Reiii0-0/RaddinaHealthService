@@ -165,7 +165,7 @@ The web client tags every request with a session epoch. If the user logs out or 
 | Input | Whitelisted DTOs, size caps on carts and quantities, parameterized queries through Drizzle |
 | Uploads | 5 MB cap, magic-byte check, canonical extension from the verified type, invoice scans served only through an authorized endpoint with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` |
 | Abuse | Global rate limit of 300 per minute, tighter limits on login, register, and refresh |
-| Registration | `owner_managed` mode closes public sign-up in production |
+| Registration | Public registration creates an owner and the first outlet. The `owner_managed` mode hides demo account shortcuts |
 
 Limits: browser tokens use bearer authentication and are not in HttpOnly cookies. The signature check is not an image decoder or a malware scanner. See [SECURITY.md](../SECURITY.md).
 
@@ -193,7 +193,7 @@ flowchart TD
     pages --> ST
 ```
 
-- Routes are a single table in `AppShell.tsx`. `/procurement` and `/defekta` resolve to the analytics page on the Defekta tab. Unknown URLs show a recovery panel.
+- `App.tsx` defines authenticated routes. The outlet workspace renders the child routes for the selected pharmacy.
 - Three.js is imported only by the medicine 3D viewer and loads after an explicit click. The sign-in and POS screens load no Three.js code.
 - Language is Indonesian, tabular numbers are used for money and quantities, and keyboard shortcuts run with no animation delay. See [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 

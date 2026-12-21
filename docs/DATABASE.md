@@ -1,42 +1,40 @@
 # Database
 
-PostgreSQL 17 managed through Drizzle ORM. The schema source of truth is [`backend/src/db/schema.ts`](../backend/src/db/schema.ts). The same diagram is kept as a standalone file in [ERD.mmd](ERD.mmd).
-
-The schema has **16 tables** and **9 enums**.
+RHS uses PostgreSQL 17 and Drizzle ORM. The [Drizzle configuration](../backend/drizzle.config.ts) identifies the schema modules. The diagram covers the core operations tables and is also available as [standalone Mermaid source](ERD.mmd).
 
 ## Entity relationship diagram
 
 ```mermaid
 erDiagram
-    users ||--o{ refresh_tokens : "memiliki sesi"
-    users ||--o{ pbf_invoices : "menerima faktur"
-    users ||--o{ stock_cards : "mencatat mutasi"
-    users ||--o{ sales_transactions : "melayani transaksi"
-    users ||--o{ purchase_orders : "menerbitkan SP-el"
-    users ||--o{ expense_entries : "mencatat pengeluaran"
+    users ||--o{ refresh_tokens : "has sessions"
+    users ||--o{ pbf_invoices : "receives invoices"
+    users ||--o{ stock_cards : "records stock movements"
+    users ||--o{ sales_transactions : "processes sales"
+    users ||--o{ purchase_orders : "issues purchase orders"
+    users ||--o{ expense_entries : "records expenses"
 
-    categories ||--o{ medicines : "mengelompokkan"
+    categories ||--o{ medicines : "groups"
 
-    medicines ||--o{ medicine_uom_conversions : "memiliki konversi satuan"
-    medicines ||--o{ medicine_batches : "memiliki stok batch"
-    medicines ||--o{ pbf_invoice_items : "tercatat pada item faktur"
-    medicines ||--o{ stock_cards : "tercatat pada kartu stok"
-    medicines ||--o{ sale_items : "terjual pada pos"
-    medicines ||--o{ purchase_order_items : "dipesan pada SP-el"
+    medicines ||--o{ medicine_uom_conversions : "has unit conversions"
+    medicines ||--o{ medicine_batches : "has batches"
+    medicines ||--o{ pbf_invoice_items : "appears on invoice lines"
+    medicines ||--o{ stock_cards : "appears on stock cards"
+    medicines ||--o{ sale_items : "appears on sale lines"
+    medicines ||--o{ purchase_order_items : "appears on order lines"
 
-    suppliers ||--o{ medicine_batches : "memasok batch"
-    suppliers ||--o{ pbf_invoices : "menerbitkan faktur"
-    suppliers ||--o{ purchase_orders : "menerima SP-el"
+    suppliers ||--o{ medicine_batches : "supplies batches"
+    suppliers ||--o{ pbf_invoices : "issues invoices"
+    suppliers ||--o{ purchase_orders : "receives purchase orders"
 
-    pbf_invoices ||--o{ pbf_invoice_items : "memuat rincian"
-    medicine_batches ||--o{ pbf_invoice_items : "dibentuk oleh"
-    medicine_batches ||--o{ stock_cards : "mengalami mutasi"
-    medicine_batches ||--o{ sale_item_batch_allocations : "dialokasikan secara FEFO"
+    pbf_invoices ||--o{ pbf_invoice_items : "contains lines"
+    medicine_batches ||--o{ pbf_invoice_items : "is recorded on lines"
+    medicine_batches ||--o{ stock_cards : "has movements"
+    medicine_batches ||--o{ sale_item_batch_allocations : "has FEFO allocations"
 
-    sales_transactions ||--o{ sale_items : "memuat item"
-    sale_items ||--o{ sale_item_batch_allocations : "dipecah lintas batch"
+    sales_transactions ||--o{ sale_items : "contains items"
+    sale_items ||--o{ sale_item_batch_allocations : "has batch allocations"
 
-    purchase_orders ||--o{ purchase_order_items : "memuat pesanan"
+    purchase_orders ||--o{ purchase_order_items : "contains order lines"
 
     users {
         uuid id PK
@@ -246,7 +244,7 @@ erDiagram
 | `expense_category` | `RENT`, `UTILITIES`, `SALARY`, `SUPPLIES`, `TRANSPORT`, `MAINTENANCE`, `TAX`, `OTHER` |
 | `po_status` | `ISSUED`, `SENT_EMAIL`, `RECEIVED` |
 
-`ADJUSTMENT` and `RECEIVED` exist in the schema. No endpoint writes them yet, so they are reserved values.
+A completed invoice receipt can set the purchase order status to `RECEIVED`. The stock movement enum reserves `ADJUSTMENT`.
 
 ## Table dictionary
 
@@ -291,6 +289,12 @@ erDiagram
 | `purchase_order_items` | Ordered base quantity and estimated unit cost | `ordered_base_qty > 0` |
 | `expense_entries` | Recorded expenses with date, category, amount, payment method, recorder | `amount > 0`. Index on date |
 
+### Outlet data
+
+The central schema stores `pharmacies`, `workspace_accounts`, and `staff_invitations`. Each managed outlet has an operational schema. The API checks outlet access before choosing the database connection for an operational request. See the [outlet context](../backend/src/db/outlet-context.ts) and [outlet schema](../backend/src/db/outlets.schema.ts).
+
+The [marketplace schema](../backend/src/db/marketplace.schema.ts) defines offer versions, reference snapshots, purchase requests, and invoice receipt records. Separate migrations cover KFA links, prescription simulations, and notification history.
+
 ## Referential policy
 
 - Business records use `ON DELETE RESTRICT` toward users, medicines, batches, and suppliers, so history cannot be orphaned.
@@ -298,7 +302,7 @@ erDiagram
 
 ## Migrations
 
-Run `pnpm db:push` to create or update a development database from `schema.ts`. Databases created before a column existed apply these additive, idempotent SQL files, in date order:
+Run `pnpm db:push` to create or update a development database using the configured schema modules. Apply the appropriate SQL files to existing databases in date order:
 
 | File | Adds |
 | :--- | :--- |
@@ -306,11 +310,18 @@ Run `pnpm db:push` to create or update a development database from `schema.ts`. 
 | [`20261207_po_idempotency.sql`](../backend/migrations/20261207_po_idempotency.sql) | Purchase order idempotency key and payload hash |
 | [`20261208_expense_entries.sql`](../backend/migrations/20261208_expense_entries.sql) | `expense_category` enum and `expense_entries` table |
 | [`20261208_user_bio.sql`](../backend/migrations/20261208_user_bio.sql) | `users.bio` |
+| [`20261211_medicine_kfa_links.sql`](../backend/migrations/20261211_medicine_kfa_links.sql) | KFA product links for medicines |
+| [`20261211_prescription_simulations.sql`](../backend/migrations/20261211_prescription_simulations.sql) | Local prescription simulation records |
 | [`20261217_marketplace_offer_imports.sql`](../backend/migrations/20261217_marketplace_offer_imports.sql) | PBF offer import previews and row mappings |
 | [`20261217_marketplace_supplier_products.sql`](../backend/migrations/20261217_marketplace_supplier_products.sql) | Mapped supplier products and package snapshots |
 | [`20261217_supplier_offer_publications.sql`](../backend/migrations/20261217_supplier_offer_publications.sql) | Immutable PBF offer versions and publication links |
 | [`20261218_marketplace_purchase_requests.sql`](../backend/migrations/20261218_marketplace_purchase_requests.sql) | Marketplace request reviews, purchase order snapshots, and email attempts |
 | [`20261218_marketplace_invoice_receipts.sql`](../backend/migrations/20261218_marketplace_invoice_receipts.sql) | Purchase order links on invoices, receipt line links, and idempotent receipt attempts |
+| [`20261221_notification_history.sql`](../backend/migrations/20261221_notification_history.sql) | Notification history |
+| [`20261221_outlets.sql`](../backend/migrations/20261221_outlets.sql) | Central outlet and workspace account records |
+| [`20261221_outlets_marketplace.sql`](../backend/migrations/20261221_outlets_marketplace.sql) | Marketplace tables in outlet schemas |
+| [`20261222_marketplace_reference_snapshot.sql`](../backend/migrations/20261222_marketplace_reference_snapshot.sql) | Reference catalog snapshot rows |
+| [`20261222_staff_invitations.sql`](../backend/migrations/20261222_staff_invitations.sql) | Staff invitation records |
 
 Back up the database before applying schema changes. `drizzle-kit push` can ask interactive questions on destructive changes, so review its plan first.
 

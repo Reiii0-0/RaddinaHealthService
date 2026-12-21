@@ -11,12 +11,9 @@ Every test run is isolated by [`backend/scripts/run-e2e.mjs`](../backend/scripts
 4. Runs Jest E2E suites with `NODE_ENV=test` (throttling skipped).
 5. Drops the disposable database and removes the temporary upload directory in a `finally` block.
 
-## Test suites
+## Integration coverage
 
-| Suite | Scope | Cases |
-| :--- | :--- | :---: |
-| [`backend/test/app.e2e-spec.ts`](../backend/test/app.e2e-spec.ts) | US-01 through US-06 workflows, token rotation, file upload validation, concurrent checkout | 40 |
-| [`backend/test/integrity.e2e-spec.ts`](../backend/test/integrity.e2e-spec.ts) | Health check, auth config, protected invoice scans, PO idempotency, checkout idempotency, price drift | 28 |
+The [backend test directory](../backend/test) covers authentication and outlet isolation, stock and sales integrity, marketplace imports and purchasing, and the KFA and prescription interfaces. For email checks, use a local Mailpit instance. Keep real patient data and supplier relays outside the test environment.
 
 ## Commands
 
@@ -34,12 +31,12 @@ pnpm test:cov
 pnpm build
 ```
 
-## Latest verification results (2026-12-10)
+## Verification results
 
-| Check | Result | Notes |
+| Check | Result | Date (WIB) |
 | :--- | :--- | :--- |
-| `pnpm typecheck` | **Passed** (exit 0) | Both `backend` and `frontend` compiled with zero TypeScript errors |
-| `pnpm test:e2e` | **Passed** | 2 suites, 68/68 test cases passed |
-| `pnpm test:cov` | **68/68 passed** | Statements `78.25%`, Branches `55.25%`, Functions `79.48%`, Lines `77.59%` |
+| `pnpm typecheck` | Passed for both packages | 2026-12-21 |
+| `pnpm build` | Built both production bundles | 2026-12-21 |
+| `pnpm test:e2e` | 109 tests passed across nine suites | 2026-12-21 |
 
-Note on coverage: `test:cov` satisfies the 70% course requirement, but exits with code 1 against Jest's internal 80% global threshold because newer modules (`expenses`, `analytics` financial report, `notifications`, `bootstrap-owner`) do not yet have dedicated E2E cases.
+The previous coverage report, dated 2026-12-10, recorded 78.25% statements, 55.25% branches, 79.48% functions, and 77.59% lines. That run passed all 68 tests and fell below Jest's 80% global threshold. The 109-test run did not collect coverage.

@@ -23,9 +23,9 @@
 
 ## Code standards
 
-- **Type safety**: Both `backend` and `frontend` must pass `pnpm typecheck` (`tsc --noEmit`) with zero errors.
-- **Shared contracts**: All API routes and DTO types live in [`shared/api-contracts.ts`](shared/api-contracts.ts). Update the contract first before changing a controller or API client.
-- **Database schema**: [`backend/src/db/schema.ts`](backend/src/db/schema.ts) is the source of truth. Additive SQL migrations in `backend/migrations/` must be idempotent.
+- **Type safety**: Run `pnpm typecheck` for both packages.
+- **Shared contracts**: All API routes and DTO types live in [`shared/api-contracts.ts`](shared/api-contracts.ts). Update the contract before changing a controller or API client.
+- **Database schema**: Review the schema modules listed in [`backend/drizzle.config.ts`](backend/drizzle.config.ts). Write migrations in `backend/migrations/` so they can run again safely.
 - **Business dates**: Use `Asia/Jakarta` helpers in [`backend/src/common/timezone.ts`](backend/src/common/timezone.ts) and [`frontend/src/lib/formatters.ts`](frontend/src/lib/formatters.ts) for all expiry, SIPA, and report date comparisons.
 - **UI copy**: Indonesian operational copy, sentence case, no em dashes, and three-part error messages (what failed, why, how to recover).
 

@@ -2,7 +2,7 @@
 
 ## 1. Configuration reference
 
-Backend environment variables (see [`backend/.env.example`](../backend/.env.example) for development and [`backend/.env.prod.example`](../backend/.env.prod.example) for production).
+Use [`backend/.env.example`](../backend/.env.example) for development and [`backend/.env.prod.example`](../backend/.env.prod.example) for production.
 
 | Variable | Required in production | Description |
 | :--- | :---: | :--- |
@@ -15,7 +15,7 @@ Backend environment variables (see [`backend/.env.example`](../backend/.env.exam
 | `CORS_ORIGINS` | yes | Comma-separated explicit HTTPS origins. Production fails to boot with anything else |
 | `UPLOAD_DIR` | no | Upload root. Contains `medicines/` and `invoices/`. Default `./uploads` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` | no | Mail relay. Default targets `localhost:1025` |
-| `PUBLIC_REGISTRATION_MODE` | no | `owner_managed` or `demo_open`. See [Staff enrollment](#staff-enrollment) |
+| `PUBLIC_REGISTRATION_MODE` | no | `owner_managed` or `demo_open`. See [Staff enrollment](#3-staff-enrollment) |
 | `BOOTSTRAP_OWNER_EMAIL`, `BOOTSTRAP_OWNER_PASSWORD`, `BOOTSTRAP_OWNER_NAME` | no | One-time first `OWNER` account. Password of at least 8 characters |
 | `TEST_ADMIN_DATABASE_URL` | no | Admin connection for disposable test databases |
 
@@ -78,16 +78,16 @@ Validate the compose file at any time with `docker compose -f compose.prod.yml c
 
 | Mode | Behavior | Default |
 | :--- | :--- | :--- |
-| `owner_managed` | `POST /auth/register` returns `403`. The Owner creates access by other means and then assigns roles | Production |
-| `demo_open` | Anyone can register as `CASHIER` | Development, and explicit demo hosts |
+| `owner_managed` | The sign-in page hides seeded demo account shortcuts. Public registration creates an owner and the first outlet | Production |
+| `demo_open` | The sign-in page offers seeded demo account shortcuts. Public registration follows the same owner and outlet flow | Development, and explicit demo hosts |
 
 To create the first Owner without the seed, set `BOOTSTRAP_OWNER_EMAIL` and `BOOTSTRAP_OWNER_PASSWORD` before the first start. The bootstrap runs once per start, creates the account only when none exists for that email, and never overwrites a password. It can also run alone: `pnpm --filter backend exec tsx src/db/bootstrap-owner.ts`.
 
-Public sign-up still yields a cashier. In `owner_managed` mode there is no public path to create further staff accounts, so enable `demo_open` briefly or create users directly in the database when you add staff.
+To enroll a pharmacist or cashier, issue an invitation from the outlet as its owner. The invitee accepts the invitation and sets a password. Invitation links expire after 48 hours.
 
 ## 4. Live demo environment
 
-<https://raddina.arrete.me> runs the same code on a home server behind a Cloudflare Tunnel. It uses `demo_open` registration and seeded demo accounts. It is a demonstration host: do not store real patient or business data there.
+The [public demo](https://raddina.arrete.me) runs on a home server behind a Cloudflare Tunnel and uses seeded demo accounts. Use only synthetic data there. The host may run an earlier revision than this repository.
 
 ## 5. Operations checklist
 
@@ -96,7 +96,7 @@ Public sign-up still yields a cashier. In `owner_managed` mode there is no publi
 | Back up the database | `pg_dump` on the `postgres` service or volume. Back up the `uploads_prod` volume too, since invoice scans live there |
 | Apply a migration | Run the SQL in [`backend/migrations`](../backend/migrations) in date order. Each file is additive and idempotent |
 | Rotate JWT secrets | Change both secrets and restart. All sessions end and users sign in again |
-| Check mail | In the bundled stack, open the Mailpit inbox through a tunnel. For real delivery, point `SMTP_*` at a relay and verify with a test order |
+| Check mail | In the bundled stack, open the Mailpit inbox through a tunnel. Verify synthetic orders in Mailpit |
 | Time zone | The containers set `TZ=Asia/Jakarta`. Business dates use Jakarta time regardless |
 
 ## 6. Known limits

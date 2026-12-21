@@ -1,18 +1,14 @@
-# Design Specifications: Raddina Health Service (RHS)
+# RHS design system
 
 Version 2.0. This document defines the visual interface and interaction standards for all RHS screens.
 
-
-> [!note] Design brief, not verification evidence
-> These are design targets. Browser checks and the present visual assessment are recorded in [[STATUS_PROYEK_2026-12-07]] and [[IMPLEMENTATION_REPORT_2026-11-22]]. A passing accessibility snapshot does not prove that the interface looks polished or that every device has been checked.
-
-**Scope.** This document specifies interface layout, typography, palette tokens, and interaction kinetics. APIs, database schemas, business invariants (FEFO, SIPA, Pareto, ROP), and keyboard shortcuts (`F1`, `F2`, `F4`, `F8`, `Escape`) remain unchanged.
+The checklist records design targets. See the [testing guide](TESTING.md) for verified behavior.
 
 ---
 
 ## 1. Design Direction
 
-**Domain.** Pharmacy operations: rapid cashier throughput, accurate inventory balances, and regulatory compliance.
+The interface should support fast checkout, accurate inventory records, and clear license status.
 
 ### Target Users and Key Tasks
 
@@ -22,8 +18,7 @@ Version 2.0. This document defines the visual interface and interaction standard
 | **Pharmacist (APJ)** | Receive supplier shipments, order inventory | Numerical accuracy, clear SIPA license verification |
 | **Owner** | Monitor sales and inventory health | Actionable revenue and inventory turnover summaries |
 
-**Design Concept: Calm, Legible, and Fast.**
-Soft clinical backgrounds, flat white panels, a single prominent action color, and ample whitespace. Elements do not compete for visual attention, preserving focus during extended shifts.
+Use pale backgrounds, flat white panels, and one prominent action color to keep the primary task visible.
 
 **Signature Element: The Freshness Band.**
 A sequential five-color scale (mint to peach) representing medicine shelf life. The band appears on checkout receipts, stock drawers, and catalog tables. The rest of the interface remains quiet so this indicator stands out.
@@ -40,7 +35,7 @@ A sequential five-color scale (mint to peach) representing medicine shelf life. 
 ### Absolute Craft Rules
 
 - Zero em dashes (`—`) in interface text or documentation.
-- Zero AI buzzwords ("crucial", "landscape", "realm", "seamless", "synergy", "comprehensive", "cutting-edge").
+- Use terms that describe a specific task, status, or action.
 - Zero kickers or eyebrows above headings. Headings stand independently.
 - Zero nested cards. Container borders appear only once per task module; internal divisions use clean 1px dividers.
 - Zero fake metric blocks with non-interactive decorative sparklines.
@@ -157,4 +152,4 @@ Receipts format to an 80mm ESC/POS layout (76mm printable width) with complete p
 - [ ] Full checkout workflow can be executed entirely via keyboard.
 - [ ] Interface verified across desktop, tablet, and mobile viewports (1440px, 1024px, 768px, 390px).
 - [ ] Design rules verified with zero lint violations.
-- [ ] Backend integration suite has 64 recorded passing E2E cases. Latest run: 2026-11-22; see [[IMPLEMENTATION_REPORT_2026-11-22]].
+- [ ] Verify the workflows using the checks in the [testing guide](TESTING.md).

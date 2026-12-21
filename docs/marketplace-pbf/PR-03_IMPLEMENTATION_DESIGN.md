@@ -4,12 +4,12 @@
 
 Add publication review, immutable offer versions, current offer comparison, and read-only selection validation on top of PR-02. Defekta can open the comparison with a medicine and requested base quantity. PR-03 does not create a purchase order, send email, reserve supplier stock, or change RHS inventory. The existing direct purchase-order path stays available until PR-04 connects validated selections to SP review.
 
-## Grounded shape
+## Publication requirements
 
 - PR-02 stores one active `supplier_products` mapping per PBF SKU and confirmed mapping snapshots on import rows. The CSV parser rejects duplicate supplier SKUs in an import. [Schema](../../backend/src/db/schema.ts) · [CSV parser](../../backend/src/modules/marketplace/offer-csv-parser.ts) · [Mapping projection](../../backend/src/modules/marketplace/offer-import-mapping.ts)
 - Mapping confirmation serializes with `pg_advisory_xact_lock(hashtextextended(JSON.stringify(['marketplace-supplier-product', supplierId, supplierSku]), 0))`, then locks the active product and reads the medicine conversion. Publication must use the same SKU lock before comparing the review again. [MarketplaceService](../../backend/src/modules/marketplace/marketplace.service.ts)
 - Medicine updates lock the medicine before replacing UOM conversions. Publication locks products and then medicine/catalog rows in stable order, matching the shared objects that can make a mapping stale. [MedicinesService](../../backend/src/modules/medicines/medicines.service.ts)
-- Stage 3 requires the newest published version per PBF + supplier SKU to win before medicine and eligibility filtering. An expired latest version blocks selection; older valid versions never become a fallback. [Stage 3 contract](../../docs/reports/marketplace-pbf-mvp/KONTRAK_PUBLIKASI_DAN_MARKETPLACE_TAHAP_3.md)
+- Stage 3 requires the newest published version per PBF + supplier SKU to win before medicine and eligibility filtering. An expired latest version blocks selection; older valid versions never become a fallback.
 
 ## Design candidates
 
@@ -17,7 +17,7 @@ Add publication review, immutable offer versions, current offer comparison, and 
 
 Write immutable `supplier_offer_versions` and one `supplier_offer_publications` row containing the request hash and exact response JSON. Enforce one version per import row and one receipt per `(importId, idempotencyKey)`. Derive each SKU's latest version from `(observedAt DESC, publicationOrder DESC)`; use a monotonic `bigserial` sequence for publication order. For a medicine query, find versioned SKU identities that have a snapshot for the requested medicine, load all versions for those identities, choose each identity's winner, then filter winners back to the requested medicine. This prevents a previous medicine's version from reappearing after a newer remap.
 
-**Strengths:** the public API has a small write shape; receipts replay the original response even after newer prices arrive; history has one source of truth and no pointer to repair.
+**Strengths:** Publication writes versions and a receipt. The receipt preserves the original response when later imports change prices. The version history remains the record of published offers.
 
 **Cost:** current-offer reads rank/index history. Pilot volume should be measured before adding a materialized head.
 
@@ -63,4 +63,3 @@ validateSelection(request): ValidateMarketplaceSelectionResponseDto
 - Marketplace reads must not filter only on the current `supplier_products.medicine_id` before choosing the newest version; a remap otherwise resurrects an older offer.
 - A version is `UNCHANGED` only when observation time, all normalized offer values, and the confirmed mapping identity/revision match. Remapping away and back creates a new revision and must permit a replacement version.
 - Verify stored-result replay after another version is published, stale-token no-write behavior, `validUntil` exact-boundary expiry, remap behavior, PBF/medicine inactive behavior, availability unknown/zero, minimum and stock boundaries, 60/40 totals, and no stock/SP side effects.
-- The architect runner setting was not available in this host. Two independent backend expert agents produced candidates A and B; the lead compared and selected A. Cross-family review is unavailable in the configured model menu.

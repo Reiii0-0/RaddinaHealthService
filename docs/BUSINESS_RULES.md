@@ -145,8 +145,8 @@ Implementation: [`notifications.controller.ts`](../backend/src/modules/mail/noti
 
 Implementation: [`auth.service.ts`](../backend/src/modules/auth/auth.service.ts).
 
-- Passwords are hashed with Argon2. Registration creates `CASHIER` only. Role and SIPA fields in the request body are rejected.
+- RHS hashes passwords with Argon2. Public registration creates an `OWNER` account and its first outlet. The API rejects role and SIPA fields in a registration request.
 - Access tokens last 15 minutes. Refresh tokens last 7 days, are stored as hashes, and rotate on every use through one conditional `UPDATE ... RETURNING`. A reused token returns `401`.
 - Logout revokes all active refresh tokens of the user. Refresh and logout share a per-user advisory lock so a racing refresh cannot outlive logout.
-- Registration mode: `demo_open` allows public sign-up. `owner_managed` (default in production) rejects it with `403`, and the Owner assigns roles afterwards.
+- Pharmacists and cashiers enroll through outlet invitations. The `demo_open` mode shows seeded account shortcuts. The default production mode, `owner_managed`, hides those shortcuts.
 - Throttling: 300 requests per minute per client overall, 10 per minute for login and register, 30 per minute for refresh.

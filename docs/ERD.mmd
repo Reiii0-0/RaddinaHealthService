@@ -1,33 +1,33 @@
 erDiagram
-    users ||--o{ refresh_tokens : "memiliki sesi"
-    users ||--o{ pbf_invoices : "menerima faktur"
-    users ||--o{ stock_cards : "mencatat mutasi"
-    users ||--o{ sales_transactions : "melayani transaksi"
-    users ||--o{ purchase_orders : "menerbitkan SP-el"
-    users ||--o{ expense_entries : "mencatat pengeluaran"
+    users ||--o{ refresh_tokens : "has sessions"
+    users ||--o{ pbf_invoices : "receives invoices"
+    users ||--o{ stock_cards : "records stock movements"
+    users ||--o{ sales_transactions : "processes sales"
+    users ||--o{ purchase_orders : "issues purchase orders"
+    users ||--o{ expense_entries : "records expenses"
 
-    categories ||--o{ medicines : "mengelompokkan"
+    categories ||--o{ medicines : "groups"
 
-    medicines ||--o{ medicine_uom_conversions : "memiliki konversi satuan"
-    medicines ||--o{ medicine_batches : "memiliki stok batch"
-    medicines ||--o{ pbf_invoice_items : "tercatat pada item faktur"
-    medicines ||--o{ stock_cards : "tercatat pada kartu stok"
-    medicines ||--o{ sale_items : "terjual pada pos"
-    medicines ||--o{ purchase_order_items : "dipesan pada SP-el"
+    medicines ||--o{ medicine_uom_conversions : "has unit conversions"
+    medicines ||--o{ medicine_batches : "has batches"
+    medicines ||--o{ pbf_invoice_items : "appears on invoice lines"
+    medicines ||--o{ stock_cards : "appears on stock cards"
+    medicines ||--o{ sale_items : "appears on sale lines"
+    medicines ||--o{ purchase_order_items : "appears on order lines"
 
-    suppliers ||--o{ medicine_batches : "memasok batch"
-    suppliers ||--o{ pbf_invoices : "menerbitkan faktur"
-    suppliers ||--o{ purchase_orders : "menerima SP-el"
+    suppliers ||--o{ medicine_batches : "supplies batches"
+    suppliers ||--o{ pbf_invoices : "issues invoices"
+    suppliers ||--o{ purchase_orders : "receives purchase orders"
 
-    pbf_invoices ||--o{ pbf_invoice_items : "memuat rincian"
-    medicine_batches ||--o{ pbf_invoice_items : "dibentuk oleh"
-    medicine_batches ||--o{ stock_cards : "mengalami mutasi"
-    medicine_batches ||--o{ sale_item_batch_allocations : "dialokasikan secara FEFO"
+    pbf_invoices ||--o{ pbf_invoice_items : "contains lines"
+    medicine_batches ||--o{ pbf_invoice_items : "is recorded on lines"
+    medicine_batches ||--o{ stock_cards : "has movements"
+    medicine_batches ||--o{ sale_item_batch_allocations : "has FEFO allocations"
 
-    sales_transactions ||--o{ sale_items : "memuat item"
-    sale_items ||--o{ sale_item_batch_allocations : "dipecah lintas batch"
+    sales_transactions ||--o{ sale_items : "contains items"
+    sale_items ||--o{ sale_item_batch_allocations : "has batch allocations"
 
-    purchase_orders ||--o{ purchase_order_items : "memuat pesanan"
+    purchase_orders ||--o{ purchase_order_items : "contains order lines"
 
     users {
         uuid id PK

@@ -1,6 +1,6 @@
 # Raddina Health Service (RHS)
 
-Pharmacy operations platform for an Indonesian apotek: point of sale with FEFO batch allocation, supplier invoice intake, stock ledger, sales analytics, reorder suggestions, and pharmacist-gated electronic purchase orders.
+Raddina Health Service is a pharmacy operations application for Indonesia. It covers point-of-sale transactions with first-expiry, first-out (FEFO) stock allocation, inventory, and purchasing from pharmaceutical wholesalers (PBF).
 
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 ![Node](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
@@ -9,9 +9,9 @@ Pharmacy operations platform for an Indonesian apotek: point of sale with FEFO b
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6)
 
-**Live demo:** <https://raddina.arrete.me> (sign in with a [demo account](#demo-accounts); the data is synthetic)
+The [live demo](https://raddina.arrete.me) uses synthetic data. Sign in with a [demo account](#demo-accounts). The hosted demo may run an earlier revision than this repository.
 
-> RHS is a Framework Programming final project (PBKK `[X02]`). It is not a certified pharmacy system, and a SIPA license is checked against stored data only, never against a government registry. See [docs/PRODUCT.md](docs/PRODUCT.md) for scope and limits.
+> RHS is a Framework Programming final project (PBKK `[X02]`). The prototype has no pharmacy system certification. RHS checks the stored pharmacist license (SIPA) details locally. See [docs/PRODUCT.md](docs/PRODUCT.md) for scope and limits.
 
 ---
 
@@ -41,6 +41,7 @@ Pharmacy operations platform for an Indonesian apotek: point of sale with FEFO b
 | **POS cashier with FEFO** | Earliest-expiring lots are allocated first inside one locked transaction. Short stock returns `422` with same-ingredient alternatives | [Business rules](docs/BUSINESS_RULES.md#1-fefo-dispensing) |
 | **Receipts** | 80 mm browser print layout built from the server response, with lot traceability per line | [Design system](docs/DESIGN_SYSTEM.md) |
 | **Pareto ABC analytics** | 80/20 revenue classification over a selectable window, persisted to the catalog | [Business rules](docs/BUSINESS_RULES.md#4-pareto-abc-classification) |
+| **Supplier marketplace** | Browse supplier catalogs and compare active offers. Add an eligible offer directly to the cart, then review the purchase request before issuance | [Business rules](docs/BUSINESS_RULES.md#6-sipa-gate-and-purchase-orders) |
 | **Defekta reorder book** | Reorder point and recommended quantity per medicine, with the cheapest recent supplier suggested | [Business rules](docs/BUSINESS_RULES.md#5-defekta-reorder-book) |
 | **Electronic purchase orders (SP-el)** | Issued only by a pharmacist with an unexpired SIPA, emailed to the supplier, idempotent per attempt | [Business rules](docs/BUSINESS_RULES.md#6-sipa-gate-and-purchase-orders) |
 | **Financial report and expenses** | Revenue, cost of goods sold, gross margin, purchases, recorded expenses, and unpaid supplier invoices for a chosen period | [Business rules](docs/BUSINESS_RULES.md#7-financial-report) |
@@ -53,7 +54,7 @@ Pharmacy operations platform for an Indonesian apotek: point of sale with FEFO b
 | :--- | :--- |
 | `CASHIER` | Search medicines, preview FEFO, check out sales, read own receipts |
 | `PHARMACIST` | Everything a cashier can, plus catalog, suppliers, invoices, stock cards, analytics, expenses, financial report. Issues SP-el only while the stored SIPA is active |
-| `OWNER` | Same data access as a pharmacist, plus staff role and SIPA management. Cannot issue SP-el |
+| `OWNER` | Select or create an outlet, manage staff and SIPA details, and review purchasing and inventory. Only a pharmacist with an active SIPA can issue SP-el |
 
 The full permission matrix is in [docs/USE_CASES.md](docs/USE_CASES.md#permission-matrix).
 
@@ -101,14 +102,14 @@ More diagrams (request lifecycle, checkout sequence, purchase order states, depl
 
 ## Quick start
 
-Prerequisites: Node.js 22 or newer, pnpm 10 or newer, Docker with Compose.
+The project requires Node.js 22 or later and Docker with Compose. The lockfile targets pnpm 12.11.2.
 
 ```bash
 # 1. PostgreSQL 17 (localhost:5432) and Mailpit (SMTP 1025, inbox http://localhost:8025)
 docker compose up -d
 
 # 2. Dependencies
-pnpm install
+pnpm install --frozen-lockfile
 
 # 3. Environment, schema, and demo data
 cp backend/.env.example backend/.env
@@ -136,7 +137,7 @@ Created by `pnpm db:seed`. Development and demo use only.
 | Pharmacist (expired) | `apt.expired@raddina.id` | `RaddinaExp123!` | Expired 2024-01-01, SP-el returns `403` |
 | Cashier | `kasir.budi@raddina.id` | `RaddinaKasir123!` | Not required |
 
-Self-registration creates a `CASHIER`. In production the default mode is `owner_managed`, which closes public registration. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#staff-enrollment).
+Owner registration creates an account and its first pharmacy outlet. Pharmacists and cashiers join an outlet through an owner invitation. The default production mode, `owner_managed`, hides the demo account shortcuts. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#3-staff-enrollment).
 
 ## Testing and quality gates
 
@@ -147,7 +148,7 @@ pnpm test:cov      # same suites with coverage
 pnpm build         # production bundles
 ```
 
-The runner creates a fresh database and upload directory for every run and removes both afterwards. It needs a PostgreSQL user that may create databases (`TEST_ADMIN_DATABASE_URL`, or the local `DATABASE_URL`). Results and the coverage figures from the latest run are in [docs/TESTING.md](docs/TESTING.md).
+The runner creates a fresh database and upload directory for every run and removes both afterwards. It needs a PostgreSQL user that may create databases (`TEST_ADMIN_DATABASE_URL`, or the local `DATABASE_URL`). The [testing guide](docs/TESTING.md) records the latest integration results and the earlier coverage baseline.
 
 ## Project layout
 

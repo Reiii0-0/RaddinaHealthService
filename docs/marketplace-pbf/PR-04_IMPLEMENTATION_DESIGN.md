@@ -1,12 +1,12 @@
-# PR-04 Marketplace PBF: review, penerbitan, dan pemulihan email
+# PR-04 Marketplace PBF: review, issuance, and email recovery
 
-## Tujuan dan batas
+## Scope and boundaries
 
-Meneruskan pilihan terverifikasi PR-03 menjadi satu kebutuhan pembelian dengan satu SP per PBF. Apoteker melihat draf dan subtotal yang dihitung server, menerbitkan SP, lalu dapat membuka kebutuhan dan SP sesudah reload. Hasil email dicatat per SP; penerimaan faktur dan mutasi stok tetap menjadi PR-05.
+Connect the validated PR-03 selections to a purchase request, with one purchase order per PBF. The pharmacist reviews the draft and server-calculated subtotals, issues the purchase orders, and can reopen the request and its orders after a reload. The system records email delivery results for each order. Invoice receipt and stock changes remain in PR-05.
 
-Kontrak sumber: `docs/reports/marketplace-pbf-mvp/KONTRAK_REVIEW_DAN_PENERBITAN_SP_TAHAP_4.md`, backlog Tahap 4–5, dan kontrak pilihan Tahap 3.
+Source contracts: `docs/reports/marketplace-pbf-mvp/KONTRAK_REVIEW_DAN_PENERBITAN_SP_TAHAP_4.md`, the Stage 4–5 backlog, and the Stage 3 selection contract.
 
-## Bentuk pemanggil dan data
+## Caller and data model
 
 ```text
 POST /api/v1/procurement/marketplace-requests/review
@@ -17,57 +17,57 @@ GET  /api/v1/procurement/marketplace-requests/:requestId
 POST /api/v1/procurement/purchase-orders/:purchaseOrderId/resend
 ```
 
-- Review menerima `origin`, kebutuhan dasar, dan versi penawaran + jumlah kemasan. PBF, nama, harga, pengali, isi kemasan, serta subtotal dibaca ulang dari snapshot katalog dan dihitung server.
-- Token review acak disimpan sebagai hash bersama snapshot review dan pemiliknya. GET token memulihkan layar setelah reload tanpa menerima perubahan dari klien.
-- Issue memakai `Idempotency-Key`. Attempt menyimpan hash payload; request, baris kebutuhan, status kelompok PBF, PO, dan snapshot baris PO ditautkan sebelum email dicoba.
-- `marketplace_purchase_requests` mengelompokkan kebutuhan. `marketplace_purchase_request_requirements` menjadi identitas stabil untuk PR-05. `marketplace_purchase_request_groups` menyimpan hasil satu PBF dan ID SP. Baris PO menyimpan FK kebutuhan, versi penawaran, jumlah kemasan, label kemasan, isi kemasan, dan harga per kemasan.
-- `marketplace_purchase_issue_attempts` merekam replay dan konfirmasi lanjutan. `marketplace_purchase_email_attempts` mencatat setiap kirim ulang dengan kunci, hash, status, waktu, kode hasil, dan lease 60 detik. Lease yang habis saat attempt masih berjalan diubah menjadi `DELIVERY_UNKNOWN`, lalu retry ditolak agar email tidak berpotensi terkirim dua kali.
-- Jumlah diterima bernilai nol pada PR-04. Jumlah belum dipesan adalah kebutuhan dikurangi kuantitas dari PO yang terbit; sisa menunggu sama dengan jumlah dipesan sampai PR-05 menghubungkan faktur.
+- A review accepts `origin`, the base-unit requirements, and offer versions with package quantities. The server reloads PBF, product name, price, multiplier, package contents, and subtotal from the catalog snapshot and recalculates each value.
+- The server stores a random review-token hash with the review snapshot and its owner. A GET request using the token restores the page after a reload without accepting client-side changes.
+- Issuance uses an `Idempotency-Key`. Each attempt stores a payload hash. The system links the request, requirement rows, PBF group status, purchase order, and purchase-order line snapshots before attempting email delivery.
+- `marketplace_purchase_requests` groups requirements. `marketplace_purchase_request_requirements` provides stable identities for PR-05. `marketplace_purchase_request_groups` stores each PBF outcome and purchase-order ID. Purchase-order lines store the requirement FK, offer version, package quantity, package label, package contents, and price per package.
+- `marketplace_purchase_issue_attempts` records replays and follow-up confirmations. `marketplace_purchase_email_attempts` records each resend with its key, hash, status, timestamp, result code, and 60-second lease. If a lease expires during an active attempt, the system changes the status to `DELIVERY_UNKNOWN` and rejects a retry to avoid possibly sending the email twice.
+- The received quantity is zero in PR-04. The unordered quantity equals the requirement minus the quantity on issued purchase orders. The outstanding quantity remains equal to the ordered quantity until PR-05 links invoices.
 
-## Kandidat desain
+## Design candidates
 
-### A. Memakai jalur PO manual tanpa batas khusus
+### A. Reuse the manual purchase-order flow without a dedicated boundary
 
-Memanggil `createPurchaseOrder` untuk tiap PBF, lalu menyimpan relasi marketplace dan mencoba email seperti jalur lama. Perubahan kecil, tetapi replay PO yang berstatus `ISSUED` bisa kembali mengirim email dan penyimpanan PO/kelompok terpisah membuka celah duplikasi.
+Call `createPurchaseOrder` once per PBF, then save the marketplace relationship and attempt email delivery as in the existing flow. This requires fewer changes. However, replaying an `ISSUED` order could send another email, while separate purchase-order and group writes could allow duplicates.
 
-### B. Membuat nomor SP dan baris PO di MarketplaceService
+### B. Generate purchase-order numbers and lines in MarketplaceService
 
-Marketplace membuat PO langsung, sehingga mudah menyimpan snapshot dan status kelompok sekaligus. Ini menggandakan nomor SP, validasi SIPA, validasi obat, dan aturan email yang sudah dimiliki Procurement.
+Marketplace would create purchase orders directly, which makes it easy to save snapshots and group status at once. However, this duplicates purchase-order numbering, SIPA validation, medicine validation, and email rules already owned by Procurement.
 
-### C. Orkestrasi marketplace dengan satu batas khusus pada layanan Procurement
+### C. Orchestrate marketplace issuance through a dedicated Procurement service boundary
 
-Marketplace menyimpan token, kebutuhan, alokasi, dan idempotency attempt. `PurchaseOrdersService` menambah operasi internal khusus marketplace yang memakai generator nomor SP dan validasi yang sama, menyimpan PO, baris snapshot, serta tautan kelompok dalam satu transaksi, dan tidak mengirim email otomatis. Layanan yang sama mengirim email marketplace melalui attempt tersimpan. Pemanggil PO manual tetap memakai alur yang ada.
+Marketplace stores review tokens, requirements, allocations, and idempotent attempts. `PurchaseOrdersService` adds a marketplace-specific internal operation that reuses the existing purchase-order number generator and validation, then saves the purchase order, line snapshots, and group link in one transaction without sending email automatically. The existing manual purchase-order callers retain their current flow. The same service sends marketplace email through a recorded attempt.
 
-## Keputusan
+## Decision
 
-Pilih C. Pemisahan ini menjaga satu pemilik nomor dan validasi SP, sambil memberi marketplace state yang dibutuhkan untuk mencegah PO/email ganda. Pemanggilan email selalu berada setelah transaksi PO commit. Replay penerbitan membaca hasil yang tersimpan dan tidak memanggil SMTP. Kirim ulang hanya membuka attempt baru setelah kegagalan pasti; hasil tidak diketahui dan pengiriman yang masih berjalan memblokir kirim kedua.
+Choose C. This keeps purchase-order numbering and validation under one owner while giving the marketplace the state it needs to prevent duplicate purchase orders and emails. Email is always attempted after the purchase-order transaction commits. An issuance replay reads the stored result and does not call SMTP. A resend opens a new attempt only after a definite failure. An unknown result or an active delivery blocks another send.
 
-Pemeriksaan penawaran issue mengulang validasi per kelompok dari versi immutable terkini. Kelompok yang berubah berstatus `REVIEW_REQUIRED`, sedangkan kelompok lain tetap terbit. Review lanjutan menghitung sisa kebutuhan, mengecualikan PBF yang sudah mempunyai SP, dan menggunakan token serta kunci penerbitan baru.
+Issue-time offer checks revalidate each group against its latest immutable offer version. A changed group enters `REVIEW_REQUIRED`, while other groups proceed. A follow-up review recalculates the remaining requirements, excludes PBFs that already have a purchase order, and uses a new token and issuance key.
 
-## Urutan transaksi
+## Transaction sequence
 
-1. Review membaca versi penawaran, pemetaan aktif, katalog, pemasok, dan kebutuhan dalam satu snapshot. Hanya alokasi lengkap yang dapat diteruskan pada review awal. Snapshot server disimpan sebelum token dikirim.
-2. Issue mengunci kunci idempotensi, memeriksa replay sebelum status token, lalu mengunci token dan request. Kunci yang sama dengan isi berbeda mendapat 409; token terkonfirmasi dengan kunci lain mendapat 409.
-3. Issue menyimpan atau memakai ulang satu request dan baris kebutuhannya. Setiap kelompok pemasok memiliki satu row unik dan maksimal satu `purchaseOrderId`.
-4. Setiap kelompok divalidasi ulang. Kelompok valid membuat PO dan metadata barisnya dalam transaksi Procurement. Kelompok usang tersimpan sebagai `REVIEW_REQUIRED`; error teknis sebelum PO menjadi `ISSUE_FAILED`.
-5. Setelah PO tersimpan, tulis attempt email `IN_PROGRESS` dengan lease 60 detik sebelum SMTP. Respons SMTP yang diterima menjadi `SENT`; penolakan eksplisit menjadi `FAILED`; timeout, error tanpa bukti penolakan, atau lease yang habis menjadi `DELIVERY_UNKNOWN`. Replay tidak mengirim email. `FAILED` dapat dikirim ulang menggunakan kunci baru; `DELIVERY_UNKNOWN` tidak boleh dikirim ulang otomatis.
-6. Detail/list request menghitung ringkasan dari kebutuhan dan PO tersimpan, bukan dari state browser. Email dan progres barang memiliki field terpisah.
+1. Review reads offer versions, active mappings, the catalog, suppliers, and requirements from one snapshot. An initial review can proceed only with complete allocations. The server saves the snapshot before returning a token.
+2. Issuance locks the idempotency key, checks for a replay before checking the token status, then locks the token and request. Reusing a key with different content returns 409. Reusing a confirmed token with a different key also returns 409.
+3. Issuance creates or reuses one request and its requirement rows. Each supplier group has one unique row and at most one `purchaseOrderId`.
+4. The system revalidates each group. A valid group creates its purchase order and line metadata in a Procurement transaction. A stale group is saved as `REVIEW_REQUIRED`. A technical error before order creation is saved as `ISSUE_FAILED`.
+5. After saving the purchase order, the system records an email attempt as `IN_PROGRESS` with a 60-second lease before calling SMTP. An accepted SMTP response sets `SENT`. An explicit rejection sets `FAILED`. A timeout, an error without evidence of rejection, or an expired lease sets `DELIVERY_UNKNOWN`. A replay does not resend email. The system may retry `FAILED` with a new key. It must not retry `DELIVERY_UNKNOWN` automatically.
+6. Request lists and details calculate summaries from saved requirements and purchase orders, rather than browser state. Email status and product-receipt progress use separate fields.
 
-## Antarmuka
+## User interface
 
-Marketplace PBF mendapat layar Review draf SP setelah validasi lengkap. Token review dibawa di URL agar bisa dibuka ulang setelah reload, termasuk review lanjutan yang terikat ke kebutuhan sebelumnya. Konfirmasi menampilkan nomor SP dan hasil email per PBF serta mempertahankan halaman sampai respons terminal. Bagian `Pesanan terbaru` mengelompokkan SP di bawah satu kebutuhan dan membedakan belum terbit, email gagal, terkirim, serta kuantitas menunggu penerimaan. Rincian kemasan dan harga ditumpuk pada layar di bawah 1024 piksel agar subtotal tidak tersembunyi di balik geser horizontal. UI menggunakan pola visual halaman Marketplace/Defekta saat ini dan label tindakan spesifik.
+The PBF marketplace provides an SP draft review page after complete allocation validation. The review token appears in the URL so the page can reopen after a reload, including follow-up reviews linked to an earlier request. The confirmation page shows each PBF purchase-order number and email result, and stays visible until the response reaches a terminal state. `Pesanan terbaru` groups purchase orders under one request and distinguishes orders that are not issued, email failures, sent emails, and quantities awaiting receipt. Below 1024 pixels, the package and price details stack vertically so horizontal scrolling does not hide the subtotal. The interface follows the current Marketplace and Defekta visual patterns and uses specific action labels.
 
-## Verifikasi PR-04
+## PR-04 verification
 
-- Jalur lama buat SP manual tetap lulus.
-- Review 60/40 menghitung Rp1.200.000 + Rp840.000 = Rp2.040.000.
-- Dua SP unik dapat dibuka lagi; stok tetap nol; replay issue tidak mengulang email.
-- Kasir dan SIPA tidak aktif tidak dapat menerbitkan.
-- Perubahan versi B mempertahankan A, menandai B untuk review, dan review lanjutan Rp22.000 × 40 = Rp880.000.
-- SMTP sukses, penolakan pasti, retry satu SP, replay retry, dan hasil tidak diketahui mengikuti status terpisah.
-- TypeScript, E2E dan coverage, build, Impeccable detector, serta UI Chromium headless diperiksa. Pengujian hanya memakai DB uji dan SMTP sintetis.
-- Migrasi PR-04 diterapkan pada database sementara dengan skema PR-03, lalu skema Drizzle PR-04 direkonsiliasi pada database yang sama.
+- The existing manual purchase-order flow still passes.
+- A 60/40 review calculates Rp1.200.000 + Rp840.000 = Rp2.040.000.
+- Both unique purchase orders can be reopened. Stock remains zero, and replaying issuance does not send another email.
+- Cashiers and pharmacists without active SIPA cannot issue purchase orders.
+- Changing PBF B's offer version preserves PBF A's allocation and marks B for review. The follow-up review calculates Rp22.000 × 40 = Rp880.000.
+- SMTP success, definite rejection, a single-order retry, retry replay, and unknown delivery results retain separate statuses.
+- TypeScript, E2E and coverage, the build, the Impeccable detector, and headless Chromium UI checks are run. Tests use only a test database and synthetic SMTP.
+- The PR-04 migration is applied to a temporary database with the PR-03 schema. The PR-04 Drizzle schema is then reconciled against that database.
 
-## Batas bukti
+## Evidence boundary
 
-PR-04 tidak mengirim email ke PBF sungguhan, tidak menerima faktur, tidak mengubah stok, dan tidak mengklaim anggaran performa sebelum pengukuran dibanding baseline yang setara.
+PR-04 does not email real PBFs, receive invoices, change stock, or claim a performance budget before measuring against an equivalent baseline.

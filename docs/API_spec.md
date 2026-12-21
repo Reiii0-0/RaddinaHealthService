@@ -1,6 +1,6 @@
-# REST API Specification (v1)
+# REST API reference (v1)
 
-This document specifies all REST API endpoints for **Raddina Health Service (RHS)**. The backend is built with NestJS 11 (`@nestjs/platform-express`), Drizzle ORM, and PostgreSQL 17. All endpoint routes, payload contracts, and response envelopes adhere to `shared/api-contracts.ts` and `backend/src/db/schema.ts`.
+This reference describes the core RHS endpoints. The [shared API contracts](../shared/api-contracts.ts) define paths and payload types used by the server and client.
 
 ---
 
@@ -11,7 +11,9 @@ Protected endpoints require a valid JSON Web Token (JWT) in the `Authorization` 
 ```http
 Authorization: Bearer <accessToken>
 ```
-Access tokens expire after 15 minutes. Session refresh uses `POST /api/v1/auth/refresh` with a 7-day cryptographic refresh token.
+Access tokens expire after 15 minutes by default. To renew a session, send the refresh token to `POST /api/v1/auth/refresh`. Refresh tokens expire after seven days by default.
+
+For outlet-scoped endpoints, pass the selected outlet UUID in the `X-RHS-Pharmacy` header. The API can infer the outlet if the account has exactly one. It returns `403 Forbidden` if a multi-outlet account does not specify an authorized outlet.
 
 ### 1.2 User Roles (`UserRole`) and License Verification (`ActiveSipaGuard`)
 | Role | Access Scope |
@@ -83,34 +85,20 @@ All errors return normalized JSON envelopes from `AllExceptionsFilter`:
 ### 3.1 Authentication, Staff Roles, and SIPA Compliance (US-01)
 
 #### `POST /api/v1/auth/register`
-Registers a staff account with the enforced role of `CASHIER`. Requests providing forbidden fields such as `role`, `noSipa`, or `sipaExpiryDate` are rejected by `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` with `400 Bad Request`.
-- **Request Body (`RegisterRequestDto`)**:
-  ```json
-  {
-    "email": "cashier.new@raddina.id",
-    "password": "StrongPassword123!",
-    "fullName": "Nadia Putri"
-  }
-  ```
-- **Response `201 Created` (`AuthTokenResponseDto`)**:
-  ```json
-  {
-    "accessToken": "eyJhbGciOiJIUzI1NiIs...",
-    "refreshToken": "eyJhbGciOiJIUzI1NiIs...",
-    "user": {
-      "id": "e178087a-633c-4f2d-84a2-88735455f7f3",
-      "email": "cashier.new@raddina.id",
-      "fullName": "Nadia Putri",
-      "role": "CASHIER",
-      "noSipa": null,
-      "sipaExpiryDate": null,
-      "isSipaActive": false,
-      "isActive": true,
-      "createdAt": "2026-11-05T01:00:00.000Z"
-    }
-  }
-  ```
-- **Errors**: `400 Bad Request` (unwhitelisted properties or passwords under 8 characters), `409 Conflict` (email already exists).
+Creates an `OWNER` account and provisions its first pharmacy outlet. Supply `email`, `password` (8 to 128 characters), `fullName`, and `pharmacyName` (up to 120 characters). The server returns `201 Created` with an `AuthTokenResponseDto` and the owner profile.
+
+The API returns `400 Bad Request` when the pharmacy name is missing or a client supplies fields such as `role`, `noSipa`, or `sipaExpiryDate`. An email already in use returns `409 Conflict`.
+
+#### Outlet access and staff invitations
+
+| Method and path | Access or result |
+| :--- | :--- |
+| `GET /api/v1/auth/config` | Public. Returns the enrollment mode and whether to show demo account shortcuts |
+| `GET /api/v1/outlets` | Lists the outlets available to the authenticated user |
+| `POST /api/v1/outlets` | Creates an outlet for an authenticated workspace owner |
+| `POST /api/v1/outlets/:id/staff-invitations` | An outlet owner invites a pharmacist or cashier |
+| `GET /api/v1/auth/staff-invitations/:token` | Public route that requires a valid invitation token |
+| `POST /api/v1/auth/staff-invitations/:token/accept` | Accepts the invitation, sets the password, and returns a session |
 
 #### `POST /api/v1/auth/login`
 Authenticates user credentials and issues an `accessToken` and `refreshToken` pair.
@@ -130,7 +118,7 @@ Rotates the session with one conditional `UPDATE ... RETURNING` and inserts the 
 - **Response `200 OK`**: Returns `AuthTokenResponseDto`.
 
 #### `POST /api/v1/auth/logout`
-Revokes all active refresh token sessions belonging to the caller.
+Revokes all active refresh tokens for the caller.
 - **Response `200 OK`**: `{ "message": "Sesi pengguna berhasil diakhiri dan refresh token telah dicabut." }`
 
 #### `GET /api/v1/auth/me`
@@ -292,7 +280,13 @@ Requires a pharmacist with active SIPA. Retries SMTP delivery for the existing `
 Scans for batches with remaining shelf life under 90 days and dispatches a summary digest to pharmacy management.
 
 
-## 4. Bounds and runtime configuration
+## 4. Supplier marketplace
+
+Owners and pharmacists can query the directory at `GET /api/v1/marketplace/suppliers` and browse products at `GET /api/v1/marketplace/catalog`. The active offers endpoint, `GET /api/v1/marketplace/offers`, requires a `medicineId`. A reference snapshot has its own endpoint, `GET /api/v1/marketplace/reference-snapshot`. A catalog entry needs an active offer before it can be ordered.
+
+`POST /api/v1/marketplace/selections/validate` checks the selected offers before the request proceeds. Review, issuance, email retry, and receipt use the procurement routes in the [shared contract](../shared/api-contracts.ts). Issuance requires a pharmacist with an active SIPA.
+
+## 5. Bounds and runtime configuration
 
 - Invoice and sale carts permit 1 to 200 lines. A medicine permits 1 to 20 UOM rows. Quantity and UOM multiplier inputs are capped at 1,000,000; computed base quantity cannot exceed 2,147,483,647. Whole-Rupiah UOM prices fit PostgreSQL integer storage. Totals and cash payments must remain safe JavaScript integers.
 - Purchase-order `estimatedUnitCost` is a nonnegative decimal string with at most 10 integer digits and 4 decimals. Scientific notation, `NaN`, `Infinity`, and negative values are rejected with `400`.

@@ -92,17 +92,17 @@ The server enforces this matrix with `JwtAuthGuard`, `RolesGuard`, and `ActiveSi
 | | |
 | :--- | :--- |
 | **Actors** | Any staff member |
-| **Preconditions** | An account exists, or the deployment runs in `demo_open` registration mode |
-| **Main flow** | 1. The sign-in page reads `GET /auth/config` to show demo or staff-only enrollment. 2. The user submits email and password. 3. The API verifies the Argon2 hash and returns an access token (15 min) and a refresh token (7 days). 4. The app refreshes the session silently on `401` and rotates the refresh token. |
-| **Alternative flows** | Registration in `owner_managed` mode returns `403` with instructions to ask the Owner. Duplicate email returns `409`. Invalid credentials return `401`. Login and register are throttled to 10 per minute |
-| **Result** | A signed-in session with one of three roles. New accounts are always `CASHIER` |
+| **Preconditions** | The user has an account, an owner registration form, or a valid staff invitation |
+| **Main flow** | 1. The sign-in page reads `GET /auth/config` to decide whether to display demo account shortcuts. 2. The user submits email and password. 3. The API verifies the Argon2 hash and returns an access token (15 min) and a refresh token (7 days). 4. The app refreshes the session silently on `401` and rotates the refresh token. |
+| **Alternative flows** | Public registration requires a pharmacy name. Pharmacists and cashiers need an owner invitation. Duplicate email returns `409`. Invalid credentials return `401`. Login and registration each allow up to 10 requests per minute |
+| **Result** | A signed-in session. Owners can select or create an outlet. Invited staff are assigned to the outlet that issued the invitation |
 
 ### UC-02 Manage staff roles and SIPA
 
 | | |
 | :--- | :--- |
 | **Actor** | Owner |
-| **Main flow** | The Owner opens the staff list, picks a user, and sets role, SIPA number, and SIPA expiry date. The dialog shows a summary of the change before saving |
+| **Main flow** | The owner invites a pharmacist or cashier to an outlet. For an existing user, the owner can manage the role, SIPA number, and SIPA expiry date |
 | **Rules** | A `PHARMACIST` can issue purchase orders only while the SIPA number exists and the expiry date is after today (Jakarta) |
 
 ### UC-03 Manage catalog and Multi-UOM prices

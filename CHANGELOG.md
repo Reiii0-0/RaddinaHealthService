@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes to Raddina Health Service (RHS) are documented in this file.
+## Unreleased
+
+- Owners can register a pharmacy, select an outlet, and invite pharmacists or cashiers.
+- Owners and pharmacists can browse supplier catalogs, compare active offers, and add eligible products to the cart before reviewing a purchase request.
+- The medicine catalog supports KFA links. RHS also includes a local prescription simulation for the SATUSEHAT workflow.
 
 ## [1.0.0] - 2026-12-10
 

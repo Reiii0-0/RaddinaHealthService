@@ -1,8 +1,8 @@
-# Raddina Health Service (RHS) Documentation
+# Raddina Health Service documentation
 
-This directory contains the technical documentation for **Raddina Health Service (RHS)**. Every document reflects the implemented codebase and database schema.
+Use this index to find information about RHS workflows, setup, API contracts, and verification.
 
-## Documentation Index
+## Core documentation
 
 | Document | Scope |
 | :--- | :--- |
@@ -10,7 +10,7 @@ This directory contains the technical documentation for **Raddina Health Service
 | [USE_CASES.md](USE_CASES.md) | Actors, use case diagram, permission matrix, and sequence flows (UC-01 to UC-11) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System context, container topology, request lifecycle, concurrency, and security layers |
 | [BUSINESS_RULES.md](BUSINESS_RULES.md) | FEFO allocation, Multi-UOM pricing, lot cost, Pareto ABC, Defekta, SIPA, and financial report formulas |
-| [DATABASE.md](DATABASE.md) | Entity-relationship diagram, 16-table dictionary, enums, and migrations |
+| [DATABASE.md](DATABASE.md) | Core entity relationships, outlet data, enums, and migrations |
 | [ERD.mmd](ERD.mmd) | Standalone Mermaid ERD |
 | [API_spec.md](API_spec.md) | REST API v1 endpoint directory, request/response contracts, and error envelopes |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Environment variables, Docker Compose (`compose.prod.yml`), Caddyfile, and operations |
