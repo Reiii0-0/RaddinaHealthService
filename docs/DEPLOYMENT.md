@@ -105,3 +105,15 @@ The [public demo](https://raddina.arrete.me) runs on a home server behind a Clou
 - Browser tokens use bearer authentication, not HttpOnly cookies.
 - Uploads live on a local volume. There is no object storage or malware scanning.
 - There is no CI pipeline for deployment. The checks in [TESTING.md](TESTING.md) run on demand.
+
+
+## 7. Firebase Hosting demo
+
+Firebase Hosting serves the React build. The browser calls the NestJS API at `https://raddina.arrete.me`, which continues to use its existing PostgreSQL database. Add both Firebase Hosting origins to the API's `CORS_ORIGINS` allowlist before deploying. Keep credentials and local demo environment files out of the frontend build.
+
+```bash
+VITE_API_ORIGIN=https://raddina.arrete.me pnpm --filter frontend build
+firebase deploy --only hosting --project raddina-health-service
+```
+
+The Firebase demo is available at <https://raddina-health-service.web.app>.

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentProps } from 'react';
-import { apiRequest } from '@/lib/api-client';
+import { apiAssetUrl, apiRequest } from '@/lib/api-client';
 
 export function MedicinePhoto({ src, alt, ...props }: ComponentProps<'img'>) {
   const protectedPhoto = typeof src === 'string' && src.startsWith('/api/v1/medicines/');
@@ -22,6 +22,6 @@ export function MedicinePhoto({ src, alt, ...props }: ComponentProps<'img'>) {
     };
   }, [src, protectedPhoto]);
 
-  const resolved = protectedPhoto ? (photo?.path === src ? photo.url : undefined) : src;
+  const resolved = protectedPhoto ? (photo?.path === src ? photo.url : undefined) : typeof src === 'string' && src.startsWith('/uploads/') ? apiAssetUrl(src) : src;
   return resolved ? <img {...props} src={resolved} alt={alt} /> : null;
 }

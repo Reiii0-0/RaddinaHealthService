@@ -167,6 +167,12 @@ export interface PurchaseOrderDto {
   }>;
 }
 
+const apiOrigin = import.meta.env.VITE_API_ORIGIN?.replace(/\/+$/u, '') ?? '';
+
+export function apiAssetUrl(path: string) {
+  return path.startsWith('/') && !path.startsWith('//') ? `${apiOrigin}${path}` : path;
+}
+
 function buildUrlWithParams(
   path: string,
   params?: Record<string, string | number | boolean | null | undefined>,
@@ -336,7 +342,7 @@ async function attemptSilentRefresh(
   let refreshPromise: Promise<string | null> | null = null;
   refreshPromise = (async () => {
     try {
-      const response = await fetch(API_ROUTES.AUTH.REFRESH, {
+      const response = await fetch(apiAssetUrl(API_ROUTES.AUTH.REFRESH), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -420,7 +426,7 @@ export async function apiRequest<TResponse = unknown>(
   if (isWorstCaseMode() && restInit.method && restInit.method !== 'GET' && !path.includes('/auth/') && path !== API_ROUTES.SALES.PREVIEW_FEFO) {
     throw new ApiError(403, 'Mode data ekstrem hanya untuk melihat tampilan. Kembali ke data normal sebelum menyimpan perubahan.', 'READ_ONLY_PREVIEW');
   }
-  const url = buildUrlWithParams(path, params);
+  const url = apiAssetUrl(buildUrlWithParams(path, params));
 
   const authSnapshot = useAuthStore.getState();
   const requestEpoch = authSnapshot.sessionEpoch;
